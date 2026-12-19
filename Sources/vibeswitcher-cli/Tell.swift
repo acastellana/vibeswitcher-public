@@ -1,0 +1,41 @@
+import Foundation
+import VibeCore
+import VibeNode
+
+/// `vibeswitcher tell FOLDER TEXT` (2026-11-19): tells the project's running lead something that isn't an answer, in
+/// the user's voice after the command line's own typed code (EN-D5, as `lead`'s: no card). The server records it in
+/// the host's vault, then delivers it to the lead as a message from the user, held until the lead can take it; refused
+/// when no lead runs there. The text is shown inert before the code. The accepted request is written to the journal
+/// (ids only: no text, no folder).
+enum TellCommand {
+    static let usage = "usage: vibeswitcher tell FOLDER TEXT"
+
+    static func run(_ arguments: [String]) -> Int32 {
+        guard arguments.count == 2, !arguments[0].isEmpty, !arguments[0].hasPrefix("--"),
+              !arguments[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Say.usage(usage) }
+        let folder = CardCommand.absolute(arguments[0])
+        let text = arguments[1]
+        let context = NodeContext.current()
+        context.sayScratch()
+        let client: NodeClient
+        switch NodeClient.connect(context) {
+        case .failure(let failure): return Say.failed(failure)
+        case .success(let connected): client = connected
+        }
+        let action = UUID().uuidString.lowercased()
+        let what = "This tells the lead of \(ConfigSeal.inert(folder, limit: 400)), as you (not an answer to a card): "
+            + ConfigSeal.inert(text, limit: 400)
+        let said = TypedWord.said(approval: client.approvalRule, action: action, what: what)
+        guard case .success(let typed) = said else { return Say.refused(said.refusal) }
+        switch client.change(WireKinds.Tell.self, .init(folder: folder, text: text), action: action, typed: typed, timeout: 120) {
+        case .failure(let failure): return Say.failed(failure)
+        case .refused(let reply): return Say.replyError(reply)
+        case .success(let result, _):
+            let session = ConfigSeal.inert(result.session ?? "?", limit: 80)
+            // How it went, as the server saw it within its bound (an older server says nothing of it).
+            Say.out(result.delivery.map { "told: the lead (session \(session)): \(ConfigSeal.inert($0, limit: 600))" }
+                    ?? "told: the lead (session \(session)) gets it at its next step, or once it can take it")
+            return 0
+        }
+    }
+}

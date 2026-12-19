@@ -1,0 +1,12 @@
+# VibeSwitcher's endpoint guard, every 30 s by the clock, whatever the last pass's result.
+# Installed by the setup line only from the bytes the user compared with the Mac's `vibeswitcher nodes helper-digest`.
+[Unit]
+Description=VibeSwitcher: the endpoint's guard, every 30 s
+
+[Timer]
+OnBootSec=5
+OnCalendar=*:*:00,30
+AccuracySec=1
+
+[Install]
+WantedBy=timers.target

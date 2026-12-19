@@ -1,0 +1,10 @@
+#!/bin/sh
+# vs-node READ…: one of a Linux node's own reads, for its lead and workers (RefusedGit.NodeCLI in VibeCore: the reads the
+# node answers any process of the account without the user's voice). VibeSwitcher puts it on PATH in every session it
+# starts (beside vs-heavy). It runs this build's own command line, beside this folder (<prefix>/<commit>/bin, by this
+# file's own place, never a variable), which checks the words against the guard's table itself and runs nothing else.
+case $0 in
+    /*/*) ;;
+    *) echo "vs-node: run it by its bare name, as a session finds it" >&2; exit 77 ;;
+esac
+exec "${0%/*}/../../bin/vibeswitcher" --vs-node "$@"

@@ -1,0 +1,9 @@
+# scripts/ci/selection-base.txt: the join branch's selection base, for its selected runs (`v2 linux selected`,
+# `v2 macos selected`): a commit both full runs (`v2 linux` and `v2 macos`) passed on, recorded after they did. A selected
+# run then tests what changed since it, not since the merge base with v2 (scripts/ci/select-tests.sh `base`), when it is an
+# ancestor of the pushed commit, no older than that merge base, and GitHub says both full runs' latest runs on it passed.
+# Read from the pushed commit's parent: a commit doesn't select with its own change to this file. Selected runs only
+# advise: the full runs on the exact commit are what promotion and the installers require (docs/process/v2-server-ci.md).
+#
+# A line: the commit's 40-hex id, then what says it passed (the runs, who recorded it, when). The first such line counts.
+# None yet: every selected run diffs against the merge base with v2, as before this file.

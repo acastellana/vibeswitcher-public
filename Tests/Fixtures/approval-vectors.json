@@ -1,0 +1,29 @@
+{
+  "canonical" : "{\"expires\":1800000090000,\"items\":[{\"agentText\":[\"I added a hook.\"],\"card\":\"Accept the new .claude/settings.json in ~/dev/shop: 2 hooks added.\",\"context\":\"\",\"kind\":\"config.accept\",\"loosens\":[\"Accepts a changed watched file: its new content is what runs from now on.\"],\"params\":\"abababababababababababababababababababababababababababababababab\",\"phrase\":\"accept a change to a watched file\"}],\"machine\":\"Mac mini\",\"node\":\"local\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"project\":\"~/dev/shop\",\"summarised\":false}",
+  "description" : {
+    "expires" : 1800000090000,
+    "items" : [
+      {
+        "agentText" : [
+          "I added a hook."
+        ],
+        "card" : "Accept the new .claude/settings.json in ~/dev/shop: 2 hooks added.",
+        "context" : "",
+        "kind" : "config.accept",
+        "loosens" : [
+          "Accepts a changed watched file: its new content is what runs from now on."
+        ],
+        "params" : "abababababababababababababababababababababababababababababababab",
+        "phrase" : "accept a change to a watched file"
+      }
+    ],
+    "machine" : "Mac mini",
+    "node" : "local",
+    "nonce" : "AAAAAAAAAAAAAAAAAAAAAA",
+    "project" : "~/dev/shop",
+    "summarised" : false
+  },
+  "digest" : "e37f84960fb1705c0233a99d98854d8442504f34f6d7667e3b6da2123d2dec04",
+  "publicKey" : "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
+  "signature" : "4AHF42w9MKNwU7IO7BMIhQLq5jbKjLaeDUB-L5hw6eK5JvJRPlozKey9e3wBuEsxJZYWA3ICSVmDuHMksuwWsA"
+}

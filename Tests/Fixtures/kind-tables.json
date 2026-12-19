@@ -1,0 +1,1300 @@
+{
+  "approvalArguments" : {
+    "answer" : [
+      "card",
+      "code",
+      "text",
+      "version"
+    ],
+    "answer.replace" : [
+      "card",
+      "code",
+      "text",
+      "version"
+    ],
+    "approve" : [
+      "batch",
+      "code"
+    ],
+    "base.accept" : [
+      "card",
+      "code"
+    ],
+    "base.keep" : [
+      "card",
+      "code"
+    ],
+    "build.installed" : [
+      "buildsAfter",
+      "buildsBeforeListing",
+      "commit",
+      "pending"
+    ],
+    "build.pending" : [
+      "cancel",
+      "commit",
+      "within"
+    ],
+    "build.seal" : [
+      "buildsBefore",
+      "commit",
+      "from",
+      "pending",
+      "switchAction"
+    ],
+    "build.switch" : [
+      "buildsAfter",
+      "buildsBeforeListing",
+      "commit",
+      "pending"
+    ],
+    "claude.autoupdate" : [
+      "on"
+    ],
+    "config.accept" : [
+      "card",
+      "code"
+    ],
+    "errand.answer" : [
+      "card",
+      "choice",
+      "code",
+      "confirmed",
+      "draft",
+      "draftDigest",
+      "draftRevision",
+      "text",
+      "version"
+    ],
+    "errand.decline" : [
+      "card",
+      "code",
+      "version"
+    ],
+    "errand.mute" : [
+      "card",
+      "code"
+    ],
+    "hold" : [
+      "card",
+      "code"
+    ],
+    "hooks.install" : [
+      "agents",
+      "codex"
+    ],
+    "hooks.remove" : [
+      "agents"
+    ],
+    "journal.ack" : [
+
+    ],
+    "lead" : [
+      "allow",
+      "firstCommit",
+      "folder",
+      "goal",
+      "initialized",
+      "replace",
+      "resume",
+      "takeHead"
+    ],
+    "lead.end" : [
+      "folder",
+      "lead"
+    ],
+    "plugin.add" : [
+      "folder",
+      "manifest",
+      "program"
+    ],
+    "plugin.off" : [
+      "plugin"
+    ],
+    "plugin.on" : [
+      "plugin"
+    ],
+    "plugin.remove" : [
+      "plugin"
+    ],
+    "presets.edit" : [
+      "args",
+      "default",
+      "digest",
+      "env",
+      "folder",
+      "keepShell",
+      "kind",
+      "name",
+      "op",
+      "rename",
+      "unset"
+    ],
+    "project.new" : [
+      "goal",
+      "location",
+      "name"
+    ],
+    "prompt-audit" : [
+      "do",
+      "folder"
+    ],
+    "push" : [
+      "folder",
+      "request"
+    ],
+    "push.decline" : [
+      "folder",
+      "request"
+    ],
+    "readers.close" : [
+      "all",
+      "device"
+    ],
+    "send" : [
+      "images",
+      "now",
+      "session",
+      "text",
+      "when"
+    ],
+    "session.close-shells" : [
+      "folder",
+      "sessions"
+    ],
+    "session.end" : [
+      "session"
+    ],
+    "session.new" : [
+      "agent",
+      "digest",
+      "folder",
+      "model",
+      "preset",
+      "values"
+    ],
+    "session.pause" : [
+      "for",
+      "hours",
+      "session"
+    ],
+    "session.rename" : [
+      "name",
+      "session"
+    ],
+    "session.reopen" : [
+      "all",
+      "forget",
+      "sessions"
+    ],
+    "session.reply" : [
+      "choice",
+      "choices",
+      "options",
+      "question",
+      "session",
+      "text"
+    ],
+    "session.resume" : [
+      "session"
+    ],
+    "set" : [
+      "folder",
+      "key",
+      "value"
+    ],
+    "start" : [
+
+    ],
+    "stop" : [
+
+    ],
+    "tell" : [
+      "folder",
+      "text"
+    ],
+    "tell.retract" : [
+      "action"
+    ],
+    "update" : [
+      "commit",
+      "rollback"
+    ],
+    "web.confirm" : [
+      "code",
+      "lasting",
+      "phrase"
+    ],
+    "web.open" : [
+      "localhost",
+      "tailnet"
+    ],
+    "web.passkey.add" : [
+      "register",
+      "typed"
+    ],
+    "web.passkey.forget" : [
+      "id"
+    ],
+    "web.revoke" : [
+
+    ],
+    "web.typing.on" : [
+
+    ],
+    "window.pair" : [
+      "approvalKey",
+      "publicKey",
+      "store"
+    ]
+  },
+  "approvalPhrases" : {
+    "act.challenge" : "do act.challenge for you",
+    "answer" : "answer a lead's question for you",
+    "answer.replace" : "change your answer before the lead has it",
+    "approve" : "accept the batch you listed",
+    "approve.list" : "do approve.list for you",
+    "base.accept" : "accept a moved base branch",
+    "base.keep" : "keep a base branch where it was",
+    "base.show" : "do base.show for you",
+    "board" : "do board for you",
+    "board.image" : "do board.image for you",
+    "board.task" : "do board.task for you",
+    "brief" : "do brief for you",
+    "build.installed" : "record the build you installed",
+    "build.pending" : "switch your node to another build at its next quiet moment",
+    "build.seal" : "accept the node's unit naming the build you switched to",
+    "build.switch" : "switch your node to another build",
+    "chat.image" : "do chat.image for you",
+    "chat.page" : "do chat.page for you",
+    "claude.autoupdate" : "turn Claude Code's self-update on or off",
+    "config.accept" : "accept a change to a watched file",
+    "config.held" : "do config.held for you",
+    "draft" : "do draft for you",
+    "draft.clear" : "do draft.clear for you",
+    "errand.answer" : "answer a session's question for you",
+    "errand.decline" : "decline a session's question for you",
+    "errand.mute" : "mute a session's questions for a day",
+    "folder.list" : "list the folders in a folder of your home",
+    "hold" : "hold a lead's question for you",
+    "hooks.install" : "install VibeSwitcher's hooks",
+    "hooks.remove" : "remove VibeSwitcher's hooks",
+    "journal.ack" : "acknowledge the starts, stops and restarts the journal shows",
+    "lead" : "start a project's lead for you",
+    "lead.end" : "end a project's lead and its team",
+    "logs" : "do logs for you",
+    "mail" : "do mail for you",
+    "no.such.kind" : "do no.such.kind for you",
+    "passkey.ask" : "do passkey.ask for you",
+    "passkey.registered" : "do passkey.registered for you",
+    "plugin.add" : "add a program as a plugin of this node",
+    "plugin.file" : "do plugin.file for you",
+    "plugin.inspect" : "read a plugin's folder",
+    "plugin.list" : "do plugin.list for you",
+    "plugin.off" : "turn a plugin off for this node",
+    "plugin.on" : "turn a plugin on for this node",
+    "plugin.remove" : "remove a plugin from this node",
+    "presets.edit" : "edit your launch presets",
+    "project.new" : "make a new project and start its lead for you",
+    "prompt-audit" : "change a project's prompt-audit reminder",
+    "push" : "push a lead's branch for you",
+    "push.decline" : "decline a lead's push",
+    "question.post" : "do question.post for you",
+    "question.revise" : "do question.revise for you",
+    "question.withdraw" : "do question.withdraw for you",
+    "questions" : "do questions for you",
+    "readers.close" : "stop your other devices reading this node",
+    "readers.state" : "do readers.state for you",
+    "recent" : "do recent for you",
+    "reply.post" : "do reply.post for you",
+    "seen" : "do seen for you",
+    "send" : "type into a session for you",
+    "session.attach" : "do session.attach for you",
+    "session.close-shells" : "close finished shells",
+    "session.complete" : "do session.complete for you",
+    "session.draft" : "do session.draft for you",
+    "session.draft.clear" : "do session.draft.clear for you",
+    "session.end" : "end a session",
+    "session.new" : "start a session for you",
+    "session.pause" : "pause a session's reminders",
+    "session.ports" : "do session.ports for you",
+    "session.presets" : "do session.presets for you",
+    "session.rename" : "rename a session",
+    "session.reopen" : "reopen your sessions after a restart",
+    "session.reply" : "answer a session's question for you",
+    "session.resume" : "resume an ended session",
+    "session.usage" : "do session.usage for you",
+    "set" : "change a VibeSwitcher setting",
+    "settings" : "do settings for you",
+    "shells" : "do shells for you",
+    "start" : "start your VibeSwitcher node",
+    "stats" : "do stats for you",
+    "status" : "do status for you",
+    "stop" : "stop your VibeSwitcher node",
+    "subscribe" : "do subscribe for you",
+    "tell" : "tell a lead something for you",
+    "tell.retract" : "take back a message before the lead has it",
+    "term.close" : "do term.close for you",
+    "term.open" : "do term.open for you",
+    "unsubscribe" : "do unsubscribe for you",
+    "update" : "install another build and switch your node to it",
+    "update.check" : "do update.check for you",
+    "web.confirm" : "confirm a web page's pairing",
+    "web.open" : "open the web page to a device",
+    "web.pairing" : "do web.pairing for you",
+    "web.passkey" : "do web.passkey for you",
+    "web.passkey.add" : "add a passkey for acting from the page",
+    "web.passkey.forget" : "forget a passkey for acting from the page",
+    "web.revoke" : "revoke a device's web access",
+    "web.typing.on" : "let this machine's page type into your terminals",
+    "window.pair" : "pair this Mac's Vibe Node window"
+  },
+  "arguments" : {
+    "answer" : [
+      "card",
+      "code",
+      "text",
+      "version"
+    ],
+    "answer.replace" : [
+      "card",
+      "code",
+      "text",
+      "version"
+    ],
+    "approve" : [
+      "batch",
+      "code"
+    ],
+    "base.accept" : [
+      "card",
+      "code"
+    ],
+    "base.keep" : [
+      "card",
+      "code"
+    ],
+    "build.installed" : [
+      "buildsAfter",
+      "buildsBeforeListing",
+      "commit",
+      "pending"
+    ],
+    "build.pending" : [
+      "cancel",
+      "commit",
+      "within"
+    ],
+    "build.seal" : [
+      "buildsBefore",
+      "commit",
+      "from",
+      "pending",
+      "switchAction"
+    ],
+    "build.switch" : [
+      "buildsAfter",
+      "buildsBeforeListing",
+      "commit",
+      "pending"
+    ],
+    "claude.autoupdate" : [
+      "on"
+    ],
+    "config.accept" : [
+      "batch",
+      "card",
+      "code"
+    ],
+    "errand.answer" : [
+      "card",
+      "choice",
+      "code",
+      "confirmed",
+      "draft",
+      "draftDigest",
+      "draftRevision",
+      "text",
+      "version"
+    ],
+    "errand.decline" : [
+      "card",
+      "code",
+      "version"
+    ],
+    "errand.mute" : [
+      "card",
+      "code"
+    ],
+    "hold" : [
+      "card",
+      "code"
+    ],
+    "hooks.install" : [
+      "agents",
+      "codex"
+    ],
+    "hooks.remove" : [
+      "agents"
+    ],
+    "journal.ack" : [
+
+    ],
+    "lead" : [
+      "allow",
+      "firstCommit",
+      "folder",
+      "goal",
+      "initialized",
+      "replace",
+      "resume",
+      "takeHead"
+    ],
+    "lead.end" : [
+      "folder",
+      "lead"
+    ],
+    "plugin.add" : [
+      "folder",
+      "manifest",
+      "program"
+    ],
+    "plugin.off" : [
+      "plugin"
+    ],
+    "plugin.on" : [
+      "plugin"
+    ],
+    "plugin.remove" : [
+      "plugin"
+    ],
+    "presets.edit" : [
+      "args",
+      "default",
+      "digest",
+      "env",
+      "folder",
+      "keepShell",
+      "kind",
+      "name",
+      "op",
+      "rename",
+      "unset"
+    ],
+    "project.new" : [
+      "goal",
+      "location",
+      "name"
+    ],
+    "prompt-audit" : [
+      "do",
+      "folder"
+    ],
+    "push" : [
+      "folder",
+      "request"
+    ],
+    "push.decline" : [
+      "folder",
+      "request"
+    ],
+    "readers.close" : [
+      "all",
+      "device"
+    ],
+    "send" : [
+      "images",
+      "now",
+      "session",
+      "text",
+      "when"
+    ],
+    "session.close-shells" : [
+      "sessions"
+    ],
+    "session.end" : [
+      "session"
+    ],
+    "session.new" : [
+      "agent",
+      "digest",
+      "folder",
+      "model",
+      "preset"
+    ],
+    "session.pause" : [
+      "for",
+      "hours",
+      "session"
+    ],
+    "session.rename" : [
+      "name",
+      "session"
+    ],
+    "session.reopen" : [
+      "all",
+      "forget",
+      "sessions"
+    ],
+    "session.reply" : [
+      "choice",
+      "choices",
+      "options",
+      "question",
+      "session",
+      "text"
+    ],
+    "session.resume" : [
+      "session"
+    ],
+    "set" : [
+      "folder",
+      "key",
+      "value"
+    ],
+    "start" : [
+
+    ],
+    "stop" : [
+
+    ],
+    "tell" : [
+      "folder",
+      "text"
+    ],
+    "tell.retract" : [
+      "action"
+    ],
+    "update" : [
+      "commit",
+      "rollback"
+    ],
+    "web.confirm" : [
+      "code",
+      "lasting",
+      "phrase"
+    ],
+    "web.open" : [
+      "localhost",
+      "tailnet"
+    ],
+    "web.passkey.add" : [
+      "register",
+      "typed"
+    ],
+    "web.passkey.forget" : [
+      "id"
+    ],
+    "web.revoke" : [
+
+    ],
+    "web.typing.on" : [
+
+    ],
+    "window.pair" : [
+      "approvalKey",
+      "publicKey",
+      "store"
+    ]
+  },
+  "carded" : [
+    "answer",
+    "answer.replace",
+    "base.accept",
+    "base.keep",
+    "config.accept",
+    "hold"
+  ],
+  "changesNothing" : [
+    "approve.list",
+    "base.show",
+    "config.held",
+    "folder.list",
+    "plugin.inspect",
+    "shells",
+    "start",
+    "update.check",
+    "web.pairing",
+    "web.passkey",
+    "web.typing.off"
+  ],
+  "changesState" : {
+    "act.challenge" : false,
+    "answer" : true,
+    "answer.replace" : true,
+    "approval.give" : false,
+    "approval.pending" : false,
+    "approve" : true,
+    "approve.list" : false,
+    "base.accept" : true,
+    "base.keep" : true,
+    "base.show" : false,
+    "board" : false,
+    "board.image" : false,
+    "board.task" : false,
+    "brief" : false,
+    "build.installed" : true,
+    "build.pending" : true,
+    "build.seal" : true,
+    "build.switch" : true,
+    "chat.image" : false,
+    "chat.page" : false,
+    "claude.autoupdate" : true,
+    "config.accept" : true,
+    "config.held" : false,
+    "draft" : true,
+    "draft.clear" : true,
+    "errand.answer" : true,
+    "errand.cancel" : false,
+    "errand.cards" : false,
+    "errand.decline" : true,
+    "errand.draft" : true,
+    "errand.draft.clear" : true,
+    "errand.file" : false,
+    "errand.mute" : true,
+    "errand.status" : false,
+    "folder.list" : false,
+    "hold" : true,
+    "hooks.install" : true,
+    "hooks.remove" : true,
+    "journal.ack" : true,
+    "lead" : true,
+    "lead.end" : true,
+    "logs" : false,
+    "mail" : false,
+    "no.such.kind" : true,
+    "passkey.ask" : false,
+    "passkey.registered" : false,
+    "plugin.add" : true,
+    "plugin.file" : false,
+    "plugin.inspect" : false,
+    "plugin.list" : false,
+    "plugin.off" : true,
+    "plugin.on" : true,
+    "plugin.remove" : true,
+    "presets.edit" : true,
+    "project.new" : true,
+    "prompt-audit" : true,
+    "push" : true,
+    "push.decline" : true,
+    "question.post" : false,
+    "question.revise" : false,
+    "question.withdraw" : false,
+    "questions" : false,
+    "readers.close" : true,
+    "readers.state" : false,
+    "recent" : false,
+    "reply.post" : false,
+    "seen" : false,
+    "send" : true,
+    "session.attach" : true,
+    "session.close-shells" : true,
+    "session.complete" : false,
+    "session.draft" : true,
+    "session.draft.clear" : true,
+    "session.end" : true,
+    "session.new" : true,
+    "session.pause" : true,
+    "session.ports" : false,
+    "session.presets" : false,
+    "session.rename" : true,
+    "session.reopen" : true,
+    "session.reply" : true,
+    "session.resume" : true,
+    "session.usage" : false,
+    "set" : true,
+    "settings" : false,
+    "shells" : false,
+    "show.dismiss" : true,
+    "show.file" : false,
+    "show.list" : false,
+    "start" : false,
+    "stats" : false,
+    "status" : false,
+    "stop" : true,
+    "subscribe" : false,
+    "tell" : true,
+    "tell.retract" : true,
+    "term.close" : true,
+    "term.open" : true,
+    "unsubscribe" : false,
+    "update" : true,
+    "update.check" : false,
+    "web.confirm" : true,
+    "web.open" : true,
+    "web.pairing" : false,
+    "web.passkey" : false,
+    "web.passkey.add" : true,
+    "web.passkey.forget" : true,
+    "web.revoke" : true,
+    "web.typing.off" : false,
+    "web.typing.on" : true,
+    "window.pair" : true
+  },
+  "hub" : [
+    "chat.image",
+    "chat.page",
+    "session.usage",
+    "subscribe",
+    "unsubscribe"
+  ],
+  "recorded" : [
+    "answer",
+    "answer.replace",
+    "approve",
+    "base.accept",
+    "base.keep",
+    "build.installed",
+    "build.pending",
+    "build.seal",
+    "build.switch",
+    "claude.autoupdate",
+    "config.accept",
+    "errand.answer",
+    "errand.decline",
+    "errand.mute",
+    "hold",
+    "hooks.install",
+    "hooks.remove",
+    "journal.ack",
+    "lead",
+    "lead.end",
+    "plugin.add",
+    "plugin.off",
+    "plugin.on",
+    "plugin.remove",
+    "presets.edit",
+    "project.new",
+    "prompt-audit",
+    "push",
+    "push.decline",
+    "readers.close",
+    "send",
+    "session.close-shells",
+    "session.end",
+    "session.new",
+    "session.pause",
+    "session.rename",
+    "session.reopen",
+    "session.reply",
+    "session.resume",
+    "set",
+    "start",
+    "stop",
+    "tell",
+    "tell.retract",
+    "update",
+    "web.confirm",
+    "web.open",
+    "web.passkey.add",
+    "web.passkey.forget",
+    "web.revoke",
+    "window.pair"
+  ],
+  "retryRules" : {
+    "answer" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "answer.replace" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "approve" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "base.accept" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "base.keep" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "build.installed" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "build.pending" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "build.seal" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "build.switch" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "claude.autoupdate" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "config.accept" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "errand.answer" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "errand.decline" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "errand.mute" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "hold" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "hooks.install" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "hooks.remove" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "journal.ack" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "lead" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "lead.end" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "plugin.add" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "plugin.off" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "plugin.on" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "plugin.remove" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "presets.edit" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "project.new" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "prompt-audit" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "push" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "push.decline" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "readers.close" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "send" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "session.close-shells" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "session.end" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "session.new" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "session.pause" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "session.rename" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "session.reopen" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "session.reply" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "session.resume" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "set" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "start" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "stop" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "tell" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "tell.retract" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "update" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "web.confirm" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "web.open" : {
+      "keepsResult" : false,
+      "rerun" : false
+    },
+    "web.passkey.add" : {
+      "keepsResult" : true,
+      "rerun" : false
+    },
+    "web.passkey.forget" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "web.revoke" : {
+      "keepsResult" : true,
+      "rerun" : true
+    },
+    "window.pair" : {
+      "keepsResult" : true,
+      "rerun" : false
+    }
+  },
+  "taken" : [
+    "status",
+    "start",
+    "stop",
+    "lead",
+    "lead.end",
+    "project.new",
+    "questions",
+    "draft",
+    "draft.clear",
+    "answer",
+    "answer.replace",
+    "hold",
+    "config.held",
+    "config.accept",
+    "base.show",
+    "base.accept",
+    "base.keep",
+    "question.post",
+    "question.revise",
+    "question.withdraw",
+    "reply.post",
+    "hooks.install",
+    "hooks.remove",
+    "build.switch",
+    "build.seal",
+    "build.pending",
+    "build.installed",
+    "update",
+    "subscribe",
+    "unsubscribe",
+    "web.open",
+    "web.revoke",
+    "web.passkey",
+    "web.passkey.add",
+    "window.pair",
+    "approval.pending",
+    "approval.give",
+    "web.passkey.forget",
+    "web.pairing",
+    "web.confirm",
+    "web.typing.on",
+    "web.typing.off",
+    "chat.page",
+    "tell",
+    "tell.retract",
+    "board",
+    "seen",
+    "send",
+    "session.new",
+    "session.end",
+    "session.reply",
+    "session.draft",
+    "session.draft.clear",
+    "session.presets",
+    "session.complete",
+    "session.attach",
+    "session.usage",
+    "chat.image",
+    "stats",
+    "session.ports",
+    "board.task",
+    "board.image",
+    "settings",
+    "set",
+    "push",
+    "push.decline",
+    "session.reopen",
+    "mail",
+    "network.peers",
+    "readers.state",
+    "readers.close",
+    "prompt-audit",
+    "session.rename",
+    "session.pause",
+    "session.resume",
+    "shells",
+    "folder.list",
+    "session.close-shells",
+    "presets.edit",
+    "recent",
+    "brief",
+    "logs",
+    "update.check",
+    "journal.ack",
+    "claude.autoupdate",
+    "approve.list",
+    "approve",
+    "plugin.list",
+    "plugin.on",
+    "plugin.off",
+    "plugin.inspect",
+    "plugin.add",
+    "plugin.remove",
+    "plugin.file",
+    "errand.file",
+    "errand.status",
+    "errand.cancel",
+    "errand.cards",
+    "errand.draft",
+    "errand.draft.clear",
+    "errand.answer",
+    "errand.decline",
+    "errand.mute",
+    "show.file",
+    "show.list",
+    "show.dismiss"
+  ],
+  "terminal" : [
+    "term.open",
+    "term.close"
+  ],
+  "voices" : {
+    "act.challenge" : "webPaired",
+    "answer" : "user",
+    "answer.replace" : "user",
+    "approval.give" : "anyone",
+    "approval.pending" : "anyone",
+    "approve" : "user",
+    "approve.list" : "user",
+    "base.accept" : "user",
+    "base.keep" : "user",
+    "base.show" : "user",
+    "board" : "anyone",
+    "board.image" : "anyone",
+    "board.task" : "anyone",
+    "brief" : "webRead",
+    "build.installed" : "user",
+    "build.pending" : "user",
+    "build.seal" : "user",
+    "build.switch" : "user",
+    "chat.image" : "anyone",
+    "chat.page" : "anyone",
+    "claude.autoupdate" : "user",
+    "config.accept" : "user",
+    "config.held" : "user",
+    "draft" : "webDraft",
+    "draft.clear" : "webDraft",
+    "errand.answer" : "user",
+    "errand.cancel" : "anyone",
+    "errand.cards" : "webRead",
+    "errand.decline" : "user",
+    "errand.draft" : "webDraft",
+    "errand.draft.clear" : "webDraft",
+    "errand.file" : "anyone",
+    "errand.mute" : "user",
+    "errand.status" : "anyone",
+    "folder.list" : "user",
+    "hold" : "user",
+    "hooks.install" : "user",
+    "hooks.remove" : "user",
+    "journal.ack" : "user",
+    "lead" : "user",
+    "lead.end" : "user",
+    "logs" : "webRead",
+    "mail" : "webRead",
+    "network.peers" : "webRead",
+    "passkey.ask" : "webPaired",
+    "passkey.registered" : "webPaired",
+    "plugin.add" : "user",
+    "plugin.file" : "anyone",
+    "plugin.inspect" : "user",
+    "plugin.list" : "anyone",
+    "plugin.off" : "user",
+    "plugin.on" : "user",
+    "plugin.remove" : "user",
+    "presets.edit" : "user",
+    "project.new" : "user",
+    "prompt-audit" : "user",
+    "push" : "user",
+    "push.decline" : "user",
+    "question.post" : "leadToolServer",
+    "question.revise" : "leadToolServer",
+    "question.withdraw" : "leadToolServer",
+    "questions" : "anyone",
+    "readers.close" : "user",
+    "readers.state" : "webRead",
+    "recent" : "webRead",
+    "reply.post" : "leadToolServer",
+    "seen" : "anyone",
+    "send" : "user",
+    "session.attach" : "webDraft",
+    "session.close-shells" : "user",
+    "session.complete" : "anyone",
+    "session.draft" : "webDraft",
+    "session.draft.clear" : "webDraft",
+    "session.end" : "user",
+    "session.new" : "user",
+    "session.pause" : "user",
+    "session.ports" : "anyone",
+    "session.presets" : "anyone",
+    "session.rename" : "user",
+    "session.reopen" : "user",
+    "session.reply" : "user",
+    "session.resume" : "user",
+    "session.usage" : "anyone",
+    "set" : "user",
+    "settings" : "anyone",
+    "shells" : "user",
+    "show.dismiss" : "webDraft",
+    "show.file" : "anyone",
+    "show.list" : "webRead",
+    "start" : "user",
+    "stats" : "anyone",
+    "status" : "anyone",
+    "stop" : "user",
+    "subscribe" : "anyone",
+    "tell" : "user",
+    "tell.retract" : "user",
+    "term.close" : "webTerminal",
+    "term.open" : "webTerminal",
+    "unsubscribe" : "anyone",
+    "update" : "user",
+    "update.check" : "user",
+    "web.confirm" : "user",
+    "web.lasting" : "webPaired",
+    "web.open" : "user",
+    "web.pairing" : "user",
+    "web.passkey" : "user",
+    "web.passkey.add" : "user",
+    "web.passkey.forget" : "user",
+    "web.revoke" : "user",
+    "web.typing.off" : "user",
+    "web.typing.on" : "user",
+    "window.pair" : "user"
+  },
+  "webKindsBoth" : [
+    "status",
+    "questions",
+    "draft",
+    "draft.clear",
+    "subscribe",
+    "unsubscribe",
+    "chat.page",
+    "board",
+    "seen",
+    "session.draft",
+    "session.draft.clear",
+    "session.presets",
+    "session.complete",
+    "session.attach",
+    "session.usage",
+    "chat.image",
+    "stats",
+    "session.ports",
+    "board.task",
+    "board.image",
+    "settings",
+    "mail",
+    "network.peers",
+    "readers.state",
+    "recent",
+    "brief",
+    "logs",
+    "plugin.list",
+    "errand.cards",
+    "errand.draft",
+    "errand.draft.clear",
+    "show.list",
+    "show.dismiss"
+  ],
+  "webKindsDraft" : [
+    "draft",
+    "draft.clear",
+    "session.draft",
+    "session.draft.clear",
+    "session.attach",
+    "errand.draft",
+    "errand.draft.clear"
+  ],
+  "webKindsNone" : [
+
+  ],
+  "webKindsRead" : [
+    "status",
+    "questions",
+    "subscribe",
+    "unsubscribe",
+    "chat.page",
+    "board",
+    "seen",
+    "session.presets",
+    "session.complete",
+    "session.usage",
+    "chat.image",
+    "stats",
+    "session.ports",
+    "board.task",
+    "board.image",
+    "settings",
+    "mail",
+    "network.peers",
+    "readers.state",
+    "recent",
+    "brief",
+    "logs",
+    "plugin.list",
+    "errand.cards",
+    "show.list"
+  ]
+}

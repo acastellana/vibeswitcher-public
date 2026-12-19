@@ -1,0 +1,370 @@
+#!/bin/bash
+# scripts/remote/remote-job JOB MARK: one remote job's run (docs/process/v2-remote-workers.md), started by remote-gate's
+# `run`, detached, in a session of its own, in the node's own account. Its folder is ~/.vibeswitcher/remote/jobs/JOB:
+# the gate put the bundle's head in the cache (repos/ROOT.git, refs/jobs/JOB) and the brief beside it.
+#   1. Takes a free lane: one of jobs_cap kept checkouts, lanes/ROOT/N, waiting as `queued` while all are taken
+#      (slots/N says which job holds lane N).
+#   2. Checks the tip out there on branch `work` (`git checkout -f`, `git clean -fdx -e .build`): what the last job left
+#      goes, its .build stays, so builds are warm.
+#   3. Runs the agent: claude -p --output-format stream-json --verbose --dangerously-skip-permissions --model M
+#      --effort E --disallowedTools 'Bash(git push:*)', the brief on stdin, the account's own login and PATH,
+#      VSW_REPORT a path in the job's folder, VIBESWITCHER_HEAVY_SLOTS from the config, under `nice`, in a process group
+#      of its own, ended at budget_s.
+#   4. Ends every process the job started; writes result.bundle (`work`, nothing at or before `base`) and report.json
+#      (the agent's VSW_REPORT JSON when it is at most 64 KiB with a status of done, blocked or over_budget and a
+#      summary; else {"status":"blocked","summary":"the worker wrote no report"}); its state: done (the agent ended 0),
+#      failed, or over_budget.
+# Once the gate's `stop` has marked the job (its folder's `stopping`), this writes no state: the gate writes `stopped`.
+set -u -o pipefail
+umask 077
+export LC_ALL=C
+unset IFS CDPATH
+job=${1:-} mark=${2:-}
+[[ $job =~ ^[a-z0-9][a-z0-9-]{0,63}$ && $mark =~ ^[0-9a-f]{32}$ ]] || { echo "remote-job: usage: remote-job JOB MARK" >&2; exit 2; }
+remote=$HOME/.vibeswitcher/remote
+folder=$remote/jobs/$job
+[[ -d $folder ]] || { echo "remote-job: no job $job" >&2; exit 2; }
+log=$folder/progress.log
+slot="" lane="" agent="" agentstart="" locked=""
+
+say() { printf 'remote-job: %s\n' "$*" >> "$log"; }
+now() { date +%s; }
+g() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null "$@"; }
+trim() { local v=$1; v=${v#"${v%%[! ]*}"}; printf '%s' "${v%"${v##*[! ]}"}"; }
+# As remote-gate's: Linux's start ticks since boot (they don't move with the clock), else ps's lstart.
+started_at() {
+    local stat rest
+    if [[ -r /proc/$1/stat ]]; then
+        IFS= read -r stat 2> /dev/null < "/proc/$1/stat" || return 0
+        rest=${stat##*) }
+        set -- $rest
+        printf 'ticks %s' "${20:-}"
+    else
+        trim "$(ps -o lstart= -p "$1" 2> /dev/null)"
+    fi
+}
+alive() {
+    [[ $1 =~ ^[0-9]+$ ]] && (( 10#$1 > 1 )) || return 1
+    kill -0 "$1" 2> /dev/null || return 1
+    [[ $(started_at "$1") == "$2" ]]
+}
+value_of() {
+    local line
+    [[ -f $2 && ! -L $2 ]] || return 0
+    {
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line == "$1="* ]] && { printf '%s' "${line#*=}"; return 0; }
+        done < "$2"
+    } 2> /dev/null
+    return 0
+}
+config() {
+    local v
+    v=$(value_of "$1" "$remote/config")
+    if [[ $v =~ ^[0-9]{1,6}$ ]] && (( 10#$v >= $3 && 10#$v <= $4 )); then echo $((10#$v)); else echo "$2"; fi
+}
+write_keys() {
+    local file=$1 tmp
+    shift
+    tmp=$file.$$
+    if printf '%s\n' "$@" > "$tmp" 2> /dev/null && mv -f "$tmp" "$file" 2> /dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2> /dev/null
+    return 1
+}
+me=$$ mystart=$(started_at $$)
+started=$(value_of started "$folder/state")
+[[ $started =~ ^[0-9]+$ ]] || started=$(now)
+# STATE [KEY=VALUE…]: the job's state file, unless the gate's stop has taken the job.
+state() {
+    local s=$1; shift
+    [[ -d $folder/stopping ]] && return 0
+    write_keys "$folder/state" "state=$s" "started=$started" "mark=$mark" "pid=$me" "pidstart=$mystart" "lane=${slot:--}" \
+        "agent=${agent:-}" "agentstart=$agentstart" "$@"
+}
+lock_holder_alive() {
+    local hpid=$1 hstart=$2
+    [[ $hpid =~ ^[0-9]+$ ]] || return 1
+    if [[ -n $hstart ]]; then
+        alive "$hpid" "$hstart"
+    else
+        (( 10#$hpid > 1 )) && kill -0 "$hpid" 2> /dev/null
+    fi
+}
+reclaim_lock() {
+    perl -e '
+        use strict;
+        use warnings;
+        use Fcntl qw(:DEFAULT :flock O_NOFOLLOW O_NONBLOCK);
+        use File::Path qw(remove_tree);
+        use POSIX qw(EPERM);
+
+        my ($reclaim_file, $lock_dir) = @ARGV;
+        sysopen(my $fh, $reclaim_file, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
+        my @rf = stat($fh);
+        exit 1 unless @rf && -f _;
+        flock($fh, LOCK_EX | LOCK_NB) or exit 1;
+
+        sub read_holder {
+            my ($path) = @_;
+            sysopen(my $hf, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return ("", "");
+            my @hst = stat($hf);
+            if (!@hst || ! -f _) { close($hf); return ("", ""); }
+            my ($pid, $start) = ("", "");
+            while (my $line = <$hf>) {
+                chomp $line;
+                if ($pid eq "" && $line =~ /^pid=(.*)$/) { $pid = $1; }
+                elsif ($start eq "" && $line =~ /^pidstart=(.*)$/) { $start = $1; }
+            }
+            close($hf);
+            return ($pid, $start);
+        }
+
+        sub started_at {
+            my ($pid) = @_;
+            if ($^O eq "linux") {
+                open(my $sf, "<", "/proc/$pid/stat") or return "";
+                my $stat = <$sf>;
+                close($sf);
+                return "" unless defined $stat;
+                my $idx = rindex($stat, ") ");
+                return "" if $idx < 0;
+                my @fields = split(" ", substr($stat, $idx + 2));
+                return defined($fields[19]) ? "ticks $fields[19]" : "";
+            }
+            open(my $ps, "-|", "ps", "-o", "lstart=", "-p", $pid) or return "";
+            my $out = do { local $/; <$ps> };
+            close($ps);
+            return "" unless defined $out;
+            $out =~ s/^\s+//;
+            $out =~ s/\s+$//;
+            return $out;
+        }
+
+        sub holder_alive {
+            my ($pid, $start) = @_;
+            return 0 unless $pid =~ /^[0-9]+$/ && $pid > 1;
+            $! = 0;
+            return 0 unless kill(0, $pid) || $! == EPERM;
+            return 1 if $start eq "";
+            return started_at($pid) eq $start;
+        }
+
+        my @st1 = lstat($lock_dir);
+        exit 1 unless @st1 && -d _;
+        my $holder_path = "$lock_dir/holder";
+        my ($hpid, $hstart) = read_holder($holder_path);
+        my $stale = 0;
+        if ($hpid =~ /^[0-9]+$/) {
+            $stale = !holder_alive($hpid, $hstart);
+        } else {
+            $stale = (time() - $st1[9]) > 60;
+        }
+        exit 1 unless $stale;
+
+        my @st2 = lstat($lock_dir);
+        exit 1 unless @st2 && -d _ && $st2[0] == $st1[0] && $st2[1] == $st1[1];
+        my ($hpid2, $hstart2) = read_holder($holder_path);
+        if ($hpid =~ /^[0-9]+$/) {
+            exit 1 unless $hpid2 eq $hpid && $hstart2 eq $hstart;
+        } else {
+            exit 1 unless $hpid2 !~ /^[0-9]+$/ && (time() - $st2[9]) > 60;
+        }
+
+        remove_tree($lock_dir, { safe => 0, error => \my $err });
+        exit((! -l $lock_dir && ! -e $lock_dir) ? 0 : 1);
+    ' -- "$remote/.lock.reclaim" "$remote/lock" 2> /dev/null
+}
+lock() {
+    local holder holderstart
+    while :; do
+        if mkdir "$remote/lock" 2> /dev/null; then
+            locked=creating
+            if write_keys "$remote/lock/holder" "pid=$me" "pidstart=$mystart"; then
+                locked=1
+                return 0
+            fi
+            rm -f "$remote/lock/holder.$me" 2> /dev/null
+            rmdir "$remote/lock" 2> /dev/null || true
+            locked=""
+            sleep 0.1
+            continue
+        fi
+        holder=$(value_of pid "$remote/lock/holder")
+        holderstart=$(value_of pidstart "$remote/lock/holder")
+        if { [[ $holder =~ ^[0-9]+$ ]] && ! lock_holder_alive "$holder" "$holderstart"; } \
+            || { [[ ! $holder =~ ^[0-9]+$ && -n $(find "$remote/lock" -maxdepth 0 -mmin +1 2> /dev/null) ]]; }; then
+            reclaim_lock && continue
+        fi
+        sleep 0.1
+    done
+}
+unlock() {
+    if [[ -n $locked ]]; then
+        local hpid hstart
+        hpid=$(value_of pid "$remote/lock/holder")
+        hstart=$(value_of pidstart "$remote/lock/holder")
+        if [[ $hpid == "$me" && ( -z $hstart || $hstart == "$mystart" ) ]]; then
+            rm -rf "$remote/lock"
+        elif [[ -z $hpid && $locked == creating ]]; then
+            rm -f "$remote/lock/holder.$me" 2> /dev/null
+            rmdir "$remote/lock" 2> /dev/null || true
+        fi
+        locked=""
+    fi
+    return 0
+}
+release() {
+    if [[ -n $slot ]]; then
+        local spid sstart
+        spid=$(value_of pid "$remote/slots/$slot/holder")
+        sstart=$(value_of pidstart "$remote/slots/$slot/holder")
+        if [[ $spid == "$me" && ( -z $sstart || $sstart == "$mystart" ) ]]; then
+            rm -rf "$remote/slots/$slot"
+        fi
+        slot=""
+    fi
+    return 0
+}
+# The agent's process group and, on Linux, whatever carries the job's marker: TERM, then KILL after 10 s.
+end_all() {
+    local n=0 signal=TERM left p
+    while :; do
+        left=""
+        if [[ -n $agent ]] && kill -0 -- "-$agent" 2> /dev/null; then left=1; kill -"$signal" -- "-$agent" 2> /dev/null; fi
+        if [[ -d /proc/self ]]; then
+            for p in /proc/[0-9]*; do
+                [[ ${p##*/} == "$me" ]] && continue
+                grep -qzx "VSW_JOB_MARK=$mark" "$p/environ" 2> /dev/null && { left=1; kill -"$signal" "${p##*/}" 2> /dev/null; }
+            done
+        fi
+        [[ -z $left ]] && return 0
+        n=$((n + 1))
+        (( n == 100 )) && signal=KILL
+        (( n > 150 )) && return 1
+        sleep 0.1
+    done
+}
+trap 'end_all; release; unlock; exit 143' TERM INT HUP
+trap 'release; unlock' EXIT
+
+root=$(value_of root "$folder/root")
+base=$(value_of base "$folder/brief.env") tip=$(value_of tip "$folder/brief.env")
+budget=$(value_of budget_s "$folder/brief.env")
+model=$(value_of model "$folder/brief.env") effort=$(value_of effort "$folder/brief.env")
+cache=$remote/repos/$root.git
+if ! [[ $root =~ ^[0-9a-f]{40}$ && $base =~ ^[0-9a-f]{40}$ && $tip =~ ^[0-9a-f]{40}$ && $budget =~ ^[0-9]{1,6}$ && -d $cache ]]; then
+    say "the job's folder isn't whole"
+    state failed "ended=$(now)" "exit=-"
+    exit 1
+fi
+cap=$(config jobs_cap 2 1 64)
+state queued
+
+# ===== 1. A lane: slots/N, taken under the gate's lock; a slot whose holder is gone is free.
+waiting=""
+while :; do
+    lock
+    for (( n = 1; n <= cap; n++ )); do
+        if [[ -d $remote/slots/$n ]]; then
+            alive "$(value_of pid "$remote/slots/$n/holder")" "$(value_of pidstart "$remote/slots/$n/holder")" && continue
+            rm -rf "$remote/slots/$n"
+        fi
+        mkdir -p "$remote/slots" && mkdir "$remote/slots/$n" 2> /dev/null || continue
+        if ! write_keys "$remote/slots/$n/holder" "pid=$me" "pidstart=$mystart" "job=$job"; then
+            rm -f "$remote/slots/$n/holder.$me" 2> /dev/null
+            rmdir "$remote/slots/$n" 2> /dev/null || true
+            continue
+        fi
+        slot=$n
+        break
+    done
+    unlock
+    [[ -n $slot ]] && break
+    [[ -n $waiting ]] || { say "waiting for a lane ($cap of $cap taken)"; waiting=1; }
+    sleep 1
+done
+lane=$remote/lanes/$root/$slot
+
+# ===== 2. The lane's checkout of the tip, on `work`.
+if [[ ! -d $lane/.git ]]; then
+    mkdir -p "$lane" && g init -q "$lane" > /dev/null || { say "can't make lane $slot"; state failed "ended=$(now)" "exit=-"; exit 1; }
+fi
+if ! { g -C "$lane" fetch -q --no-tags "$cache" "+refs/jobs/$job:refs/remote-job/tip" > /dev/null 2>&1 \
+        && g -C "$lane" checkout -q -f -B work "$tip" > /dev/null 2>&1 \
+        && g -C "$lane" clean -q -ffdx -e .build > /dev/null 2>&1; }; then
+    say "can't check $tip out in lane $slot"
+    state failed "ended=$(now)" "exit=-"
+    exit 1
+fi
+say "lane $slot: $tip on work"
+
+# ===== 3. The agent.
+claude=$(value_of agent "$remote/config")
+[[ $claude == /* ]] || claude=$(command -v claude 2> /dev/null)
+[[ $claude == /* ]] || claude=$HOME/.local/bin/claude
+if [[ ! -x $claude ]]; then
+    say "no agent: claude isn't at $claude (push-gate writes its path in the config)"
+    state failed "ended=$(now)" "exit=-"
+    exit 1
+fi
+report=$folder/agent-report.json
+rm -f "$report"
+# The account's own PATH: its login shell's (ssh's lacks what the profile adds: ~/.local/bin, a toolchain), read
+# before the budget's clock starts.
+login_path=$("${SHELL:-/bin/bash}" -lc 'printf "%s" "$PATH"' < /dev/null 2> /dev/null | tail -n 1)
+[[ $login_path == /* ]] || login_path=$PATH
+deadline=$(( $(now) + 10#$budget ))
+over=""
+set -m
+(
+    cd "$lane" || exit 1
+    export VSW_REPORT="$report" VIBESWITCHER_HEAVY_SLOTS="$(config heavy_slots 1 0 64)" VSW_JOB_MARK="$mark"
+    # Its locale and umask too, not the job script's.
+    export PATH="$(dirname "$claude"):$login_path:$PATH"
+    unset LC_ALL
+    umask 022
+    exec nice -n "$(config nice 5 0 19)" "$claude" -p --output-format stream-json --verbose --dangerously-skip-permissions \
+        --model "$model" --effort "$effort" --disallowedTools 'Bash(git push:*)'
+) < "$folder/brief.txt" >> "$log" 2>&1 &
+agent=$!
+set +m
+agentstart=$(started_at "$agent")
+state running
+while kill -0 "$agent" 2> /dev/null; do
+    if (( $(now) >= deadline )); then
+        over=1
+        say "the budget of $budget s is spent: ending the agent"
+        end_all
+        break
+    fi
+    sleep 0.2
+done
+wait "$agent"
+code=$?
+# ===== 4. Whatever the agent left running, ended; the result and the report.
+end_all
+if g -C "$lane" bundle create -q "$folder/result.bundle.$$" refs/heads/work "^$base" > /dev/null 2>&1; then
+    mv -f "$folder/result.bundle.$$" "$folder/result.bundle"
+else
+    rm -f "$folder/result.bundle.$$"
+    say "no commits on work past the base: no result bundle"
+fi
+size=$(trim "$(wc -c < "$report" 2> /dev/null)")
+if [[ -f $report && ! -L $report && $size =~ ^[0-9]+$ ]] && (( size <= 65536 )) \
+    && jq -e 'type == "object" and (.status == "done" or .status == "blocked" or .status == "over_budget") and (.summary | type) == "string"' "$report" > /dev/null 2>&1; then
+    cp "$report" "$folder/report.json.$$"
+else
+    printf '%s\n' '{"status":"blocked","summary":"the worker wrote no report"}' > "$folder/report.json.$$"
+fi
+mv -f "$folder/report.json.$$" "$folder/report.json"
+if [[ -n $over ]]; then
+    state over_budget "ended=$(now)" "exit=$code"
+elif (( code == 0 )); then
+    state done "ended=$(now)" "exit=0"
+else
+    state failed "ended=$(now)" "exit=$code"
+fi
+say "ended: exit $code${over:+, over budget}"
+exit 0

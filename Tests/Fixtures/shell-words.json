@@ -1,0 +1,177 @@
+{
+  "about": "What ShellWord.quote (Sources/VibeCore/ShellWord.swift) writes for each text, byte for byte: v2's vectors (its first-visible branch, where the page's shellWord reads them too) and main's additions at the end. ShellWordTests holds quote to them and has sh, bash and zsh read each word back; ShellQuotingSitesTests runs every text through each of main's quoting sites and has the shells read the site's command back. A word starting with = is quoted (zsh's EQUALS reads =ls as ls's path): v2's copy needs that vector and its fix too.",
+  "cases": [
+    {
+      "text": "Client Work",
+      "word": "'Client Work'"
+    },
+    {
+      "text": "x$(touch ran)",
+      "word": "'x$(touch ran)'"
+    },
+    {
+      "text": "a;touch ran",
+      "word": "'a;touch ran'"
+    },
+    {
+      "text": "it's",
+      "word": "'it'\\''s'"
+    },
+    {
+      "text": "line\nbreak",
+      "word": "$'line\\nbreak'"
+    },
+    {
+      "text": "tab\there",
+      "word": "$'tab\\there'"
+    },
+    {
+      "text": "quote\"d",
+      "word": "'quote\"d'"
+    },
+    {
+      "text": "back\\slash",
+      "word": "'back\\slash'"
+    },
+    {
+      "text": "bang!x",
+      "word": "'bang!x'"
+    },
+    {
+      "text": "\u202egnp.exe",
+      "word": "$'\\xE2\\x80\\xAEgnp.exe'"
+    },
+    {
+      "text": "bell\u0007",
+      "word": "$'bell\\x07'"
+    },
+    {
+      "text": "next\u0085line",
+      "word": "$'next\\xC2\\x85line'"
+    },
+    {
+      "text": "sep\u2028x",
+      "word": "$'sep\\xE2\\x80\\xA8x'"
+    },
+    {
+      "text": "caf\u00e9",
+      "word": "'caf\u00e9'"
+    },
+    {
+      "text": "cafe\u0301",
+      "word": "'cafe\u0301'"
+    },
+    {
+      "text": "plain/path-1.0",
+      "word": "plain/path-1.0"
+    },
+    {
+      "text": "",
+      "word": "''"
+    },
+    {
+      "text": "~x",
+      "word": "'~x'"
+    },
+    {
+      "text": "-n",
+      "word": "-n"
+    },
+    {
+      "text": "Client $(touch ran); 'q'\nz",
+      "word": "$'Client $(touch ran); \\'q\\'\\nz'"
+    },
+    {
+      "text": "private\ue000use",
+      "word": "$'private\\xEE\\x80\\x80use'"
+    },
+    {
+      "text": "cr\rhere",
+      "word": "$'cr\\rhere'"
+    },
+    {
+      "text": "`touch ran`",
+      "word": "'`touch ran`'"
+    },
+    {
+      "text": "a b\\c'd!e\u0001",
+      "word": "$'a b\\\\c\\'d\\x21e\\x01'"
+    },
+    {
+      "text": "/home/someone/Client Work",
+      "home": "/home/someone",
+      "word": "~/'Client Work'"
+    },
+    {
+      "text": "/home/someone",
+      "home": "/home/someone",
+      "word": "~"
+    },
+    {
+      "text": "/home/someone/x",
+      "home": "/home/someone",
+      "word": "~/x"
+    },
+    {
+      "text": "/home/someoneelse/x",
+      "home": "/home/someone",
+      "word": "/home/someoneelse/x"
+    },
+    {
+      "text": "/home/someone/it's $(touch ran)\nz",
+      "home": "/home/someone",
+      "word": "~/$'it\\'s $(touch ran)\\nz'"
+    },
+    {
+      "text": "/home/someone/",
+      "home": "/home/someone",
+      "word": "/home/someone/"
+    },
+    {
+      "text": "it'\u0301s",
+      "word": "'it'\\''\u0301s'"
+    },
+    {
+      "text": "x'\u0301$(touch ran)'\u0301",
+      "word": "'x'\\''\u0301$(touch ran)'\\''\u0301'"
+    },
+    {
+      "text": "a'\u0308'\u0308;touch ran",
+      "word": "'a'\\''\u0308'\\''\u0308;touch ran'"
+    },
+    {
+      "text": "/home/someone/it'\u0301 $(touch ran)",
+      "home": "/home/someone",
+      "word": "~/'it'\\''\u0301 $(touch ran)'"
+    },
+    {
+      "text": "/home/someone/\u0301x",
+      "home": "/home/someone",
+      "word": "~/'\u0301x'"
+    },
+    {
+      "text": "\ud804\uddc2;id",
+      "word": "'\ud804\uddc2;id'"
+    },
+    {
+      "text": "\u0d4e'x",
+      "word": "'\u0d4e'\\''x'"
+    },
+    {
+      "text": "\u0d4e'$(touch ran)'",
+      "word": "'\u0d4e'\\''$(touch ran)'\\'''"
+    },
+    {
+      "text": "-rf x",
+      "word": "'-rf x'"
+    },
+    {
+      "text": "=ls",
+      "word": "'=ls'"
+    },
+    {
+      "text": "a=b",
+      "word": "a=b"
+    }
+  ]
+}

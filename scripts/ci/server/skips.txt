@@ -1,0 +1,5 @@
+# Tests the server check doesn't run: `Suite` or `Suite/test`, two spaces, what the container's isolation removes that the
+# test needs. Each still runs in GitHub's `v2 linux` (and its full run, which the installers take); none is skipped
+# because it failed, only because the server check withholds on purpose what it reads. vsci-run.sh prints this list
+# with every run's summary, so it can't grow unseen.
+ProcessTableTests/aSnapshotIsWholeAndWithinItsLimit  reads the machine's whole process table (more than 2 × cores processes); the test container is a PID namespace of its own (the stray killer must see only the run's processes, not the live node's), holding only the run's: 33 or 34 when the test read them on 172e418b, under its 40

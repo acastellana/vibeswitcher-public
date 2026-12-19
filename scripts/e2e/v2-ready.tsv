@@ -1,0 +1,91 @@
+# The bar as one run: one row per line of the bar (REPORT-v2-readiness section 1, B01-B53; section 3, P01-P15;
+# section 2, S01-S08), in its order. Read by scripts/e2e/v2-ready.cjs, checked by V2ReadyManifestTests (every filter of a
+# works or untested line matches a test; a not built line names none that exists). Tab-separated:
+#   id	words	state	linux	mac	web	note
+# state: works, untested, not built (no decision yet), deferred (to phase 2, with the user's stamp), dropped (with the
+# stamp). linux, mac: Swift filters (Suite, Suite/test, Suite/(a|b)), "-" for none; walk (mac only) is the Mac walk's
+# test of the line (B7: MacAcceptanceWalkTests/b04New). web: WebApp/tests files. note: the contract or stamp, and caveats.
+# S01, S02, S03 and S05 take the web bench's verdicts (scripts/web-bench.sh): the run times nothing itself.
+B01	sessions: the list and what needs the user	works	NodeAcceptanceTests/a1Status PageCheckTests/eachMainViewDrawsTheNodesDataWithNoConsoleError	walk	-	-
+B02	filter the list, jump to the next that waits	works	-	-	keys.test.mjs	v1's by-attention/by-project toggle: not built, deferred, no decision
+B03	the command palette (⌘K)	untested	-	-	-	works untested: no test presses ⌘K or runs a command; a palette test is owed (section 5)
+B04	start a session, from a preset	works	NodeAcceptanceTests/(a4New|a18Presets|a31Codex)	walk MacPresetSealTests/theMacPresetStartsOnlyWhileItsAcceptedBytesMatch	sessionacts.test.mjs	the page's Start behind web_acts trust, mock-tested only
+B05	end, pause, rename a session	works	NodeAcceptanceTests/a8RenamePauseEnd SessionMarksTests/aSessionIsRenamedAndPausedInTheUsersVoice	walk	sections.test.mjs	the page's Rename: no test clicks it
+B06	resume an ended session; reopen after a restart	works	NodeAcceptanceTests/(a9Resume|a20RestartResumeReopen|a33ResumeGrace) SessionReopenTests/aRestartedHostsSessionReopensInItsConversation	walk	offers.test.mjs	-
+B07	the inspector, Statistics, Brief me	works	NodeAcceptanceTests/(a27Brief|a28Stats) BriefTests/theWrittenBriefingSaysWhatHappenedAndWhatWaits	walk	inspector.test.mjs stats.test.mjs	Brief me in ElevenLabs' voice: deferred, no decision
+B07a	the Start page: recent, new project, ended	works	NodeAcceptanceTests/a9Resume	walk	projectnew.test.mjs	-
+B07b	close finished shells	works	CloseShellsTests/onlyTheShellsBackAtTheirPromptAreClosed	walk	-	-
+B07c	the terminal's look	works	-	-	termlook.test.mjs	-
+B07d	remove an ended row, copy an id, Finder	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 row 27; Reveal in Finder dropped by the review, no decision)
+B08	read a conversation: folds, images, paging	works	ScratchNodeTests/aPageFollowsASessionsChat ChatReadsTests/anImageOfTheChatIsServedInPartsAsItsBytesSay	walk	chatops.test.mjs chatread.test.mjs	-
+B09	find in a chat, export it	works	-	-	chatextras.test.mjs	the functions only: no test opens the find bar
+B10	send a message, steer, queue, images	works	NodeAcceptanceTests/(a5Send|a7SendNow) SendTests/theCommandLineTypesIntoASession SessionDriveTests/aPagesDraftIsKeptBesideItsSessionAndSendTypesIt	walk	composer.test.mjs	no end-to-end send from a page into a session yet (owed: section 5)
+B11	answer a session's prompt or question	works	NodeAcceptanceTests/a6Reply SessionDriveTests/theSessionsQuestionIsAnsweredAsTheAppAnswersIt SessionReplyTicksTests/onlyAnActingPageSendsChoices	walk SessionReplyTicksTests/onlyAnActingPageSendsChoices	sessionacts.test.mjs	the page's card: fake-DOM only
+B12	run a code block, Run in New Shell	not built	-	-	-	partly: Run leaves `! command` as the draft (runnable, runblock tests); Run in New Shell and ↑ deferred, no decision (REVIEW-retire-v1 row 26)
+B13	dictate into the composer	works	-	-	dictate.test.mjs	helpers only; OpenAI dictation deferred, no decision (review row 6)
+B14	watch a session's terminal, scrollback, find	works	NodeAcceptanceTests/a10TerminalWatch TerminalRelayTests/aWatchedTerminalShowsTheSessionAndTakesNothingFromThePage	walk MacWebHeldByHostTests	termfind.test.mjs	-
+B15	type into a session's terminal	works	PageTypingTests/(onByTheTerminalThenAFrameReachesTheFakeTTY|aNonLoopbackConnectionCannotType|offAtStart)	PageTypingTests/(onByTheTerminalThenAFrameReachesTheFakeTTY|aNonLoopbackConnectionCannotType|offAtStart)	terminal.test.mjs	node level on a fake link; a command-line web --typing on run on a scratch node is owed
+B16	Stop, Clear Scrollback, Focus Terminal	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 row 25)
+B17	start a project lead with a goal; resume it	works	NodeAcceptanceTests/a11LeadWithAGoal LeadStartTests/aRunningLeadWithItsRoleIsShownAndGetsTheGoal ApprovalJudgmentTests/aLongLeadQuestionNeverHidesTheAnswer	walk ApprovalJudgmentTests/aLongLeadQuestionNeverHidesTheAnswer	-	-
+B18	a first commit for a new project	works	LeadInitTests/theRepositoryIsMadeSoundWithNoHooksAndTheFolderUntouchedBeyondIt	walk	-	the Mac refuses lead --init: gap B1
+B19	refused a second lead on the app's project	works	-	BesideAppTests/(leadRefusesAProjectTheAppLeadsAndGoesOnOnceNobodyLeadsIt|twoNodesNeverBothHoldOneProjectsLeadClaim)	-	-
+B20	message the lead	works	NodeAcceptanceTests/a13AnswerAndTell TellTests/aTellReachesTheRunningLeadOnceAsTheUsersAndIsRecorded UserDeliveriesTests/aTellIsRetractedOnlyBeforeTheLeadHasIt	walk	-	-
+B21	answer the lead's questions; timers; Hold	works	NodeAcceptanceTests/a12BoardAndQuestionsWait AnswerTests/holdStopsTheTimerAndTellsTheLeadNotToGoAhead ActingPageCheckTests	walk	-	-
+B22	approve a sensitive merge	works	NodeAcceptanceTests/a15ApprovalCard ApprovalCardTests/yourApprovalIsRecordedInTheVaultForTheTaskAtThatCommit ApprovalJudgmentTests/anApprovalShowsTheCommitAndTasksFirst	walk ApprovalJudgmentTests/anApprovalShowsTheCommitAndTasksFirst	-	-
+B23	Push on a push request	works	NodeAcceptanceTests/a16PushAndDecline PushAsksTests/aPushPushesTheRequestedCommitToThePinnedRemoteAndTellsTheLead	walk	-	-
+B24	read the board: tasks, decisions, roadmap, Team	works	NodeAcceptanceTests/(a12bGoalsHeadTheBoard|a12cEstimatesLand) BoardNodeTests/aLeadsBoardOnTheCommandLineAndThePage	walk	redesign.test.mjs	-
+B25	a board of several hundred tasks	works	BoardTests/aHugeBoardIsBounded SnapshotPartsTests/aBoardsBudgetFitsAPart	walk	board.test.mjs boardmore.test.mjs	the node sends 150 tasks, the rest counted in more; the page draws its "and N more" (B6: boardmore.test.mjs)
+B26	accept held config, base moves; approve a batch	works	NodeAcceptanceTests/(a2ConfigHeldAndAccept|a39Approve) ConfigPageAcceptTests/aPageAcceptLeavesWhatATerminalAcceptLeaves ApproveTests/theMacsDialogNamesABatchCompactly	walk	-	-
+B27	mail between leads, summaries, all-done card	works	NodeAcceptanceTests/a29Mail TeamSummaryWatchTests/aRefreshWritesALineForEachAgentAtWorkOnceAndTheSettingStopsIt AllDoneDismissTests/seenAcknowledgesOnlyTheDisplayedMarkAndRefusesBoardFailures	walk AllDoneDismissTests/seenAcknowledgesOnlyTheDisplayedMarkAndRefusesBoardFailures	-	-
+B27a	reminded of a lead's prompt audit	works	PromptAuditWatchTests/aProjectIsRemindedAfterTheIntervalAndASnoozeOrOffQuietsIt	walk	-	-
+B27b	a lead's chat across its handovers	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 row 23)
+B28	the lead rotates, survives a restart, ends	works	IdleHandoverTests/byDefaultAContextOver60PercentRotatesAndNeverTurnsEveryRotationOff LeadEndTests/oneProjectsLeadAndTeamEndAndTheOthersRun	walk	-	-
+B29	Codex workers carry tasks	works	CodexNodeWorkersTests/aMacNodesLeadGetsCodexWorkersAndALinuxNodesIsRefusedThem	CodexNodeWorkersTests/aMacNodesLeadGetsCodexWorkersAndALinuxNodesIsRefusedThem CodexMacNodeTests/aMacNodesCodexWorkerGetsEachProtectionV1sGets RetireRunbookTests/codexIsConfirmedOnByStatusLine	-	Linux: off by decision D15 (2026-11-13) until Codex's sandbox is measured there
+B30	main's lead fixes	works	MergeRerunTripwireTests/aRunThatEndsOnTheTripwiresLineIsFailedWithoutARerun LeadReviewRulesTests/everyRuleInReviewMdHasAnIdATriggerAndASource MergeGateTests/aFirstFlakePlansAFixTaskAndTheNextGoesInThatOpenTask GitHubPushersTests/eachCommitIsThePushWhoseRangeHoldsIt	MergeRerunTripwireTests/aRunThatEndsOnTheTripwiresLineIsFailedWithoutARerun LeadReviewRulesTests/everyRuleInReviewMdHasAnIdATriggerAndASource MergeGateTests/aFirstFlakePlansAFixTaskAndTheNextGoesInThatOpenTask GitHubPushersTests/eachCommitIsThePushWhoseRangeHoldsIt	-	-
+B31	set the working policy	works	SettingsRequestTests/aChangedPolicyIsToldToTheRunningLead	RetireRunbookTests/thePolicyIsCopiedBecauseTheDialogCantShowIt	-	-
+B32	set limits: sessions, slots, load, boost	works	NodeAcceptanceTests/(a17SettingsAndSet|a30SettingsFind) SettingsInPageTests/maxWorkersIsAPagesToSetAndTheRestStayAsTheyWere	walk SettingsInPageTests/maxWorkersIsAPagesToSetAndTheRestStayAsTheyWere	-	Boost's Automatic acts as Off; Also on battery: deferred, no decision (review row 9)
+B33	set the review floor	works	LeadReviewFloorTests/findersPolicyAndRiskBelowTheFloorAreRefusedAndTheStricterIsInForce NodeSettingsTests/aFloorRuleIsKeptInTheVault	LeadReviewFloorTests/findersPolicyAndRiskBelowTheFloorAreRefusedAndTheStricterIsInForce NodeSettingsTests/aFloorRuleIsKeptInTheVault	-	-
+B34	keep the Mac awake while the team works	works	NodeKeepAwakeTests/(heldWhileATeamWorksReleasedWhenAllAreIdle|linuxHoldsNothingAndSaysWhy)	NodeKeepAwakeTests/(heldWhileATeamWorksReleasedWhenAllAreIdle|linuxHoldsNothingAndSaysWhy)	-	on a fake power source
+B35	held back on battery	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 row 8)
+B36	a banner and sound when something waits	works	-	-	notify.test.mjs	logic only, on a secure page only; NodeAcceptanceTests a19Notifications is disabled (needs a browser)
+B36a	reminded of waiting or stuck sessions	works	SessionRemindersTests/aSessionWaitingOrStalledIsRemindedOfAndALookRestartsTheWait	walk	-	-
+B37	notified with no page open; phone push	deferred	-	-	-	phase 2 push (way B); phase 1 a pinned tab (2026-12-01 18:51:08, choice 3)
+B38	read from the phone	works	TailnetWebTests/openingBindsTheTailnetAndPrintsTheMagicDNSAddress TailnetLoginTests/onlyTheMachinesCurrentLoginIsAdmitted	walk TailnetLoginTests/onlyTheMachinesCurrentLoginIsAdmitted	-	-
+B39	the phone answers and presses keys	dropped	-	-	-	the phone reads only (2026-11-27 21:44:14 Q2; 2026-12-01 18:51:08, choice 2)
+B40	paired phones: list, revoke	works	TailnetWebTests/revokingClosesTheTailnetsPagesAndTheListener WebTokensTests/revokingClosesTheConnections	WebTokensTests/revokingClosesTheConnections	-	revoke-all only; the per-device list deferred, no decision (review row 28)
+B41	dev servers, previews	works	DevPortsTests/aSessionsListeningPortsAreFound	-	-	the Mac has none: deferred, no decision (review row 18)
+B42	install	works	InstallTests/(aCommitNotOnOriginV2IsRefused|aCommitTheOwnerDidntPushOrWithAFailedFullRunIsRefused)	NodePinsMacScriptTests/administratorCommandsAndCleanup	-	-
+B43	see an update and install it	works	NodeAcceptanceTests/(a21Switch|a37CheckUpdates|a49SwitchKeepsCardsAndPage)	walk MacAgentSwitchTests/theRunningBuildIsTheVerifiedOneAcrossASwitchItsLostReplyAndItsRollback	-	the Mac's update watch offers vibeswitcher update, which refuses there: gap B1, B2
+B44	roll back a build, sessions kept	works	SwitchTests/theRollbackTargetIsThePreviousInstall SwitchCrossBuildTests/aRollbackIsOfferedAndRunByThePreviousBuildsCommandLine	walk MacAgentSwitchTests/aSwitchRewritesThePlistAndStatusAndTheNextStartFollowIt	-	-
+B45	back after a restart with no terminal	works	StartCommandTests/startAtLoginEnablesFirst	MacRecordStorageTests/aLoginWaitsForTheNextTerminalOffer MacLoginGateTests/offIsByteIdentical	-	the Mac holds until vibeswitcher start (2026-11-28 02:03:35); its login exchange T4 built, switched off
+B46	first-run checks for what's missing	works	NodeAcceptanceTests/a26Doctor NodeDoctorTests/aBareMachineNamesEachCommand	walk	-	the Mac gets Linux's checks: no Mac branch (review row 15, no decision)
+B47	logs and the health digest	works	NodeAcceptanceTests/a36Health	NodeLogsTests/theMacNodesLogIsItsJobsFile	-	-
+B48	run or decline an agent's shell request	works	NodeAcceptanceTests/(a41Plugins|a42ShellThroughThePlugin) ShellCardsTests/aStampedRequestIsACardAndRunStartsItsShell	walk	-	-
+B49	sign through Wallet Manager and Passage	works	NodeAcceptanceTests/a43ExternalPlugin	walk	-	the plugin frame only; Wallet Manager and Passage deferred to phase 2 with the user's yes (2026-12-01 18:51:08, choice 4)
+B50	menu bar, hot key, Terminal.app control	not built	-	-	-	no decision (REVIEW-retire-v1 rows 10-12: phase 2, drop)
+B51	sessions started in the user's own Terminal	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 row 13)
+B52	log watcher, slot witness, power watch	not built	-	-	-	deferred, no decision (REVIEW-retire-v1 rows 20, 21)
+B53	own the hooks	works	HooksCommandTests/hooksInstallWritesAsTheAppAndSealsIt	BesideAppTests/hooksInstallRemoveAndTrustAreRefusedOnTheMacWithNothingTouched	-	node-owned hooks on the Mac: phase 2's first item
+P01	only the user acts as the user	works	VoiceRuleTests/atAndCronAreRefused	ApprovalVoiceTests/aStateChangeIsTheUsersOnlyOnceThePersonAgreesToItsCard	-	Linux weaker in kind, written
+P02	the page acts as the user	works	ActingAttackTests/(aTokenTheAgentWritesIntoTheFileIsntAdmitted|aCopiedTokenActsFromNoOtherSocket) WebSecurityTests/theListenerHoldsTheLoopbackAddressOnly	-	tabs.test.mjs acting.test.mjs	open: tabs share acting against decision 2026-11-28 12:08:22 (gap B5)
+P03	the phone: reads and drafts only	works	TailnetWebTests/aLoopbackCodeOrTokenIsntTakenOnTheTailnet TailnetLoginTests/onlyTheMachinesCurrentLoginIsAdmitted	TailnetLoginTests/onlyTheMachinesCurrentLoginIsAdmitted	-	no test that a tailnet page's answer is refused
+P04	secrets masked on the phone	not built	-	-	-	gap B4: the tailnet page masks URL credentials only; decided 2026-11-25 before any phone is left paired
+P05	typing into a terminal from another device	works	PageTypingTests/(aPageOrPhoneCannotTurnItOn|offWaitsForAHandOffThenNoneFollows)	PageTypingTests/(aPageOrPhoneCannotTurnItOn|offWaitsForAHandOffThenNoneFollows)	-	-
+P06	the config seal and held config	works	ConfigSealTests/acceptSealsOnlyWhatTheCardShowed ConfigSealFirstLookTests/aVaultThatHoldsItsFirstLookHoldsEveryHomeFile	ConfigSealTests/acceptSealsOnlyWhatTheCardShowed MacSealListTests/everyRowDetectsAChange	-	-
+P07	git guards and the roles' deny rules	works	RefusedNodeCLITests/everyRolesHookLetsTheReadsThroughAndDeniesTheRest	RefusedNodeCLITests/everyRolesHookLetsTheReadsThroughAndDeniesTheRest LeadLaunchTests/theMacsDenyRulesAreTodays	-	-
+P08	merge gate, review floor, push by the user	works	NodeAcceptanceTests/(a14AuditAndMerge|a15ApprovalCard) ActingAttackTests/noPageSetsAGuardRail PushAsksTests/noSessionNorWebPageSettlesARequest	walk	-	-
+P09	shell requests wait for Run	works	ShellCardsTests/aRequestTheHostDidntStampIsNeverShown	walk	-	-
+P10	the vault and its key	works	-	MacRecordKeyTests/onlyTheProvenJobGetsOneRelease MacRecordStorageTests/restartsRecoverTheCommittedBook	-	Linux: memory only, written (S7); the real Keychain read is the runbook's owed 4.2
+P11	Keychain keys the user's programs replace	untested	-	-	-	same as v1, written (2026-11-26 09:38:16); no test: live Keychain probes are barred
+P12	server identity	works	ServerChildTests/aConnectionFromAnotherProcessIsNotTheApp	NodePinsAnchorTests/aFakeServerBesideAGenuineHostIsRefused	-	-
+P13	the session sandbox	works	BranchRunHostTests/aMergesTestsRunWithNoDoorNoHostSocketAndNoNetwork	SessionSandboxTests/theMacStartsNoBox	-	-
+P14	one lead per project	works	-	BesideAppTests/twoNodesNeverBothHoldOneProjectsLeadClaim	-	-
+P15	updates: CI-green commits only	works	InstallTests/aCommitTheOwnerDidntPushOrWithAFailedFullRunIsRefused	InstallMacPreflightTests/(aCommitTheOwnerDidntPushAsATipIsRefused|checkOnlyRefusesACommitWithAFailedFullRunBeforeTheBuild)	-	since 2026-12-05 (option A): a tip the owner pushed to v2 with no failed full CI run, not a CI-green commit and not yet a signed tag (option B; design 417-418)
+S01	first load to a usable list	works	-	-	-	the web bench's first-load: 500 ms (design 362)
+S02	switch to a 10,000-row chat; a click	works	-	-	-	the web bench's switch-10k (150 ms) and switch-click (50 ms)
+S03	click to visible response	works	-	-	-	the web bench's click-to-response: 50 ms (design 360)
+S04	a board of several hundred tasks	untested	BoardTests/aHugeBoardIsBounded	walk	board.test.mjs	bounded by construction; the page's render and the engine's refresh not measured
+S05	a status change reaching the list	works	-	-	-	the web bench's status-to-paint: 100 ms at p95 (design 359)
+S06	reconnect after a restart or switch	untested	-	-	socket.test.mjs	the mechanism only; HandoverBenchTests is opt-in with no threshold
+S07	idle CPU, footprint	not built	-	-	-	not measured for the node (ChatBenchTests prints RSS, opt-in, no threshold)
+S08	a hook's added time	works	DoorTests/aHookThroughTheDoorAnswersWithinItsThreeSeconds	-	-	under its 3 s bound; measured +5 ms over plain

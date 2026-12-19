@@ -1,0 +1,93 @@
+name: v2 nightly
+# The full suite, nightly, on v2 (v2: a literal, as no expression may choose what runs): each
+# runner's groups one after another (scripts/ci/full-suite.sh), what the selected runs of the day's pushes left out.
+# GitHub runs a schedule from the default branch's copy of this file, so it starts nightly once v2 is merged there;
+# by hand (workflow_dispatch) meanwhile. Not a run the installers read: they take `v2 linux` and `v2 macos` alone.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v2-nightly-${{ github.ref == 'refs/heads/v2' && github.run_id || github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: v2
+      - name: Check the workflows
+        run: bash scripts/ci/check-workflows.sh
+      - name: Swift, the version in .swift-version
+        run: |
+          wanted=$(cat .swift-version)
+          if swift --version 2>&1 | grep -q "Swift version $wanted "; then
+            echo "the image's Swift is $wanted"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y gnupg2 libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://download.swift.org/swiftly/linux/swiftly-1.2.0-x86_64.tar.gz
+          echo "0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3  swiftly-1.2.0-x86_64.tar.gz" | sha256sum -c -
+          tar zxf swiftly-1.2.0-x86_64.tar.gz
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "$HOME/.local/share/swiftly/env.sh"
+          swiftly install --use --assume-yes "$wanted"
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          # swiftly's `swift` reads its own folder from these, not from HOME: scripts/test.sh runs on a scratch HOME,
+          # and without them a runner whose image lacks this Swift ran no Swift test (v2 linux, platform, 1e377af0).
+          echo "SWIFTLY_HOME_DIR=$HOME/.local/share/swiftly" >> "$GITHUB_ENV"
+          echo "SWIFTLY_BIN_DIR=$HOME/.local/share/swiftly/bin" >> "$GITHUB_ENV"
+          echo "SWIFTLY_TOOLCHAINS_DIR=$HOME/.local/share/swiftly/toolchains" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          swift --version
+          bash scripts/ci/check-versions.sh swift node chrome
+      - name: Tests
+        # ErrandCrashTests' exhaustive walk (every boundary of every scenario) runs here, not in every run.
+        env:
+          VS_ERRAND_CRASH_WALK: "1"
+        run: bash scripts/ci/full-suite.sh linux
+  macos:
+    runs-on: xcode-27
+    timeout-minutes: 95
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: v2
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+          python3 --version
+          sw_vers
+          sysctl -n hw.ncpu
+          csrutil status || true
+      - name: Tests
+        # ErrandCrashTests' exhaustive walk (every boundary of every scenario) runs here, not in every run.
+        env:
+          VS_ERRAND_CRASH_WALK: "1"
+        run: bash scripts/ci/full-suite.sh macos 2>&1 | tee test.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-nightly-test-log
+          path: |
+            test.log
+            .build/crash-reports/
+          retention-days: 14

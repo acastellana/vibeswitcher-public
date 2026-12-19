@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Vibe Node.app: the node's page in its own window (docs/superpowers/specs/2026-12-08-v2-mac-window.md). Another bundle id,
+         name and defaults domain than the old VibeSwitcher app: it shares nothing with it. -->
+    <key>CFBundleName</key>
+    <string>Vibe Node</string>
+    <key>CFBundleDisplayName</key>
+    <string>Vibe Node</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.vibeswitcher.node-window</string>
+    <key>CFBundleExecutable</key>
+    <string>vibe-node-window</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- The web view loads http://127.0.0.1:<port>/ and nothing else (WindowNavigation): this lets App Transport Security
+         allow that one local address. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

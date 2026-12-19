@@ -1,0 +1,1272 @@
+#!/usr/bin/python3 -IS
+"""vibeswitcher-endpoint-update: root's updater of linuxhost's endpoint (the two-nodes design, "Updates need sudo",
+"Migration from seamless 5", "A fresh origin"; docs/superpowers/specs/2026-12-01-v2-two-nodes.md). Root-owned at
+/usr/local/libexec, run as `sudo -k /usr/bin/python3 -I -S /usr/local/libexec/vibeswitcher-endpoint-update …`, its bytes
+compared at setup with the digest compiled into the Mac's signed CLI (`vibeswitcher nodes helper-digest`).
+
+    vibeswitcher-endpoint-update <commit> --from <checkout or pack file>           an update
+    vibeswitcher-endpoint-update --setup <commit> --from <checkout or pack file>   the first setup (the setup line runs it)
+    vibeswitcher-endpoint-update --cutover                                         only: are seamless 5's old streams gone?
+
+Every input it trusts comes from authenticated bytes, never an argument:
+- the toolchain: TOOLCHAINS below (platform -> swift.org URL and SHA-256); the archive is verified before it is
+  unpacked, root-owned, under /usr/local/lib/vibeswitcher-swift/<version>. A new toolchain is a new updater;
+- the commit: <commit> is the 40 hex digits the Mac's `vibeswitcher nodes build-commit` prints. `--from` only names
+  where its objects are: a pack of them is made by git running as the calling account (never as root in a folder of
+  the account's), indexed with every object checked into the root-only clone /usr/local/src/vibeswitcher, checked out,
+  and the checkout's id compared with <commit>. Objects are named by their content, so a wrong source can only fail;
+- the unit templates and page files: from that commit's tree in the root-only clone, rendered here.
+The build runs as the no-login account vs-endpoint-build (home, caches and scratch in /var/lib/vibeswitcher-build,
+0700), linked with --static-swift-stdlib. The product and page files are copied into a root-only staging folder, each
+checked to be a regular file, and renamed into place. A digest mismatch or a failed build changes nothing installed.
+
+The setup, in this order: refuses (nothing changed) when ip_unprivileged_port_start is 847 or lower, when port 847 is
+taken, or when Tailscale has an operator; takes the commit; settles the https origin's port (below); makes the accounts
+and folders; builds and installs the endpoint; enables the guard's timer; then migrates: (1) withdraws seamless 5's mapping of
+47830 and verifies `serve status` has neither it nor a route to 127.0.0.1:47831, (2) removes seamless 5's units,
+(3) installs and starts the endpoint's units and verifies the uid-0 LISTEN row on 127.0.0.1:847, the endpoint's
+/proc/PID owner and its pin file, (4) only then publishes
+`tailscale serve --bg --yes --tls-terminated-tcp=<port> --proxy-protocol=2 tcp://127.0.0.1:847`. A failure at any
+step leaves no mapping published. Cutover is complete only when no ESTABLISHED row to 127.0.0.1:47831 remains
+(status 3 and "cutover pending: N old streams open" until then; every later run looks again).
+
+The origin's port. 47832 only if no record shows it was ever served here: this record, the `serve status` snapshots
+kept in the commit, the tailscaled journal, and what is served now; else the first port above it in none of them. No
+record can show what was served before the records began, so the port is always shown with that limit and confirmed
+on the terminal. When the record shows custody in doubt since the last publication (a withdrawal that didn't verify,
+or the socket unit lost while the mapping stood), that origin is retired and a never-used port is published instead.
+Only this program publishes; the guard only withdraws.
+
+The record, /etc/vibeswitcher/serve-history (root's, 0644, appended to and synced, never rewritten), one event a line:
+    <UTC time, 2026-12-02T10:00:00Z> snapshot <ports `serve status` maps, comma-separated, or ->
+    <time> chosen <port>                      the user confirmed it as the origin's
+    <time> published <port> 127.0.0.1:847     the mapping was set and read back
+    <time> unhealthy <probe>: <words>[; …]    the guard's causes (socket-unit, sysctl, rootlesskit), when they change
+    <time> healthy                            the guard's first healthy pass after an unhealthy one
+    <time> withdrawn <port> verified|unverified <words>   every withdrawal, by the guard or by this program
+    <time> retired <port> <why>               never published again
+Status: 0 done; 1 stopped (it says at which step, and what changed); 3 done, cutover pending; 64 usage.
+"""
+import errno
+import glob
+import hashlib
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+# The toolchains this updater builds with. A digest that isn't 64 hex digits isn't pinned: the updater refuses.
+# Pinned 2026-12-02: each digest is the SHA-256 of the archive at its URL, downloaded on linuxhost and checked there with
+# `gpg --verify` of swift.org's detached signature (the same URL + ".sig") against swift.org's signing key in linuxhost's
+# keyring; both verified (the files and get.log: linuxhost:~/rootless-migration/toolchain/). To check a pin again:
+# download the archive and its .sig, `gpg --verify <archive>.sig <archive>`, then `sha256sum <archive>`.
+TOOLCHAINS = {
+    "ubuntu24.04-x86_64": {
+        "version": "6.4.2",
+        "url": "https://download.swift.org/swift-6.4.2-release/ubuntu2404/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-ubuntu24.04.tar.gz",
+        "sha256": "2e9ebec040ad459dd89a6d093a02d8314939135104850fae4d5c0f174fb3ba8c",
+    },
+    "ubuntu24.04-aarch64": {
+        "version": "6.4.2",
+        "url": "https://download.swift.org/swift-6.4.2-release/ubuntu2404-aarch64/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-ubuntu24.04-aarch64.tar.gz",
+        "sha256": "307772afcc0b9501faa4797eb4197076facf5768593a0d8d2b83615c95b0040e",
+    },
+}
+
+CONFIG = {
+    # The uid every root check expects (a test: its own), and the calling account's (None: sudo's SUDO_UID).
+    "root_uid": 0,
+    "sudo_uid": None,
+    # None: read from os_release and the machine.
+    "platform": None,
+    "toolchains": TOOLCHAINS,
+    "os_release": "/etc/os-release",
+    "toolchain_folder": "/usr/local/lib/vibeswitcher-swift",
+    "clone": "/usr/local/src/vibeswitcher",
+    "source_staging": "/usr/local/src/.vibeswitcher-staging",
+    "build_folder": "/var/lib/vibeswitcher-build",
+    "libexec": "/usr/local/libexec",
+    "web_folder": "/usr/local/share/vibeswitcher-endpoint/web",
+    "unit_folder": "/etc/systemd/system",
+    "trust_folder": "/etc/vibeswitcher",
+    "history": "/etc/vibeswitcher/serve-history",
+    "pin_file": "/run/vibeswitcher-endpoint/pin",
+    "old_passer": "/usr/local/lib/vibeswitcher/serve-pass.py",
+    "proc": "/proc",
+    "port_start": "/proc/sys/net/ipv4/ip_unprivileged_port_start",
+    "tailscale": "/usr/bin/tailscale",
+    "systemctl": "/usr/bin/systemctl",
+    "git": "/usr/bin/git",
+    "tar": "/usr/bin/tar",
+    "setpriv": "/usr/bin/setpriv",
+    "getent": "/usr/bin/getent",
+    "useradd": "/usr/sbin/useradd",
+    "journalctl": "/usr/bin/journalctl",
+    # The guard, asked `--check` before anything is published.
+    "guard": ["/usr/bin/python3", "-I", "-S", "/usr/local/libexec/vibeswitcher-endpoint-guard"],
+    # `serve status --json` snapshots kept in the commit (patterns inside the root-only clone).
+    "saved_snapshots": ["docs/process/serve-snapshots/*.json"],
+    "tty_in": "/dev/tty",
+    "tty_out": "/dev/tty",
+    "backend_address": "127.0.0.1",
+    "backend_port": 847,
+    "first_port": 47832,
+    "old_port": 47830,
+    "old_backend_port": 47831,
+    "endpoint_account": "vs-endpoint",
+    "build_account": "vs-endpoint-build",
+    # Seconds: a Tailscale or systemd call; the download's each read; the pack and its indexing; the build; the journal;
+    # the endpoint's start; the old streams' end; between two looks.
+    "deadline": 5.0,
+    "download_deadline": 60.0,
+    "fetch_deadline": 600.0,
+    "pack_max_bytes": 256 << 20,
+    "build_deadline": 3600.0,
+    "journal_deadline": 30.0,
+    "start_wait": 10.0,
+    "cutover_wait": 30.0,
+    "poll": 0.5,
+    "environment": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"},
+}
+
+SOCKET_UNIT = "vibeswitcher-endpoint.socket"
+SERVICE_UNIT = "vibeswitcher-endpoint.service"
+GUARD_TIMER = "vibeswitcher-endpoint-guard.timer"
+PROGRAM = "vibeswitcher-endpoint"
+
+
+class Stop(Exception):
+    """The run stops here: the step and what to tell the user."""
+    def __init__(self, step, words):
+        Exception.__init__(self, words)
+        self.step, self.words = step, words
+
+
+def say(words):
+    sys.stdout.write("vibeswitcher-endpoint-update: %s\n" % words)
+    sys.stdout.flush()
+
+
+def run(arguments, deadline=None, env=None, stdin=None, stdout=None):
+    """A program's (status, stdout text, stderr text): -1 when it can't be run, -2 when it didn't end in time (killed,
+    with every child of its own session). `stdin`: bytes, or a descriptor to read; `stdout`: a descriptor its output
+    goes to instead."""
+    try:
+        piped = isinstance(stdin, bytes)
+        child = subprocess.Popen(arguments, stdin=subprocess.PIPE if piped else (stdin if stdin is not None else subprocess.DEVNULL),
+                                 stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env or CONFIG["environment"], start_new_session=True, close_fds=True)
+    except OSError as error:
+        return -1, "", "%s can't be run (%s)" % (arguments[0], error.strerror)
+    try:
+        out, err = child.communicate(stdin if piped else None, timeout=deadline or CONFIG["deadline"])
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        child.kill()
+        child.wait()
+        return -2, "", "%s didn't end within %g s" % (arguments[0], deadline or CONFIG["deadline"])
+    return child.returncode, (out or b"").decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace")
+
+
+def run_to_file(arguments, target, mode, limit, deadline=None, env=None, stdin=None):
+    """A program's (status, stderr text) with stdout streamed into the new file `target` up to `limit` bytes: -1 when it
+    can't be run, -2 when it didn't end in time, -3 when stdout exceeds `limit`."""
+    dst = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    child = None
+    reaped = False
+
+    def kill_child():
+        nonlocal reaped
+        if child is None or reaped:
+            return
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            child.kill()
+        except OSError:
+            pass
+        try:
+            child.wait()
+            reaped = True
+        except OSError:
+            pass
+
+    try:
+        try:
+            piped = isinstance(stdin, bytes)
+            child = subprocess.Popen(
+                arguments,
+                stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env or CONFIG["environment"],
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as error:
+            return -1, "%s can't be run (%s)" % (arguments[0], error.strerror)
+        if piped:
+            try:
+                child.stdin.write(stdin)
+            except OSError:
+                pass
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+        out_fd = child.stdout.fileno()
+        err_fd = child.stderr.fileno()
+        os.set_blocking(out_fd, False)
+        os.set_blocking(err_fd, False)
+        readers = [out_fd, err_fd]
+        limit_s = deadline or CONFIG["deadline"]
+        end = time.monotonic() + limit_s
+        total = 0
+        err_chunks = []
+        err_total = 0
+
+        while readers:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                kill_child()
+                return -2, "%s didn't end within %g s" % (arguments[0], limit_s)
+            ready, _, _ = select.select(readers, [], [], remaining)
+            if not ready:
+                continue
+            for fd in ready:
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    readers.remove(fd)
+                    continue
+                if fd == out_fd:
+                    total += len(chunk)
+                    if total > limit:
+                        kill_child()
+                        return -3, "larger than %d bytes" % limit
+                    write_all(dst, chunk)
+                else:
+                    if err_total < 65536:
+                        keep = chunk[:65536 - err_total]
+                        err_chunks.append(keep)
+                        err_total += len(keep)
+        remaining = max(0.0, end - time.monotonic())
+        try:
+            child.wait(timeout=remaining)
+            reaped = True
+        except subprocess.TimeoutExpired:
+            kill_child()
+            return -2, "%s didn't end within %g s" % (arguments[0], limit_s)
+        if child.returncode == 0:
+            os.fchmod(dst, mode)
+            os.fsync(dst)
+        return child.returncode, b"".join(err_chunks).decode("utf-8", "replace")
+    finally:
+        if child is not None:
+            if not reaped:
+                kill_child()
+            for stream in (child.stdin, child.stdout, child.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        os.close(dst)
+
+
+def last_lines(text, count=12):
+    return "\n".join(text.strip().split("\n")[-count:])
+
+
+# MARK: Files only root can change
+
+def root_folder(path, mode=0o755, owner=None):
+    """`path` as a folder of root's (or `owner`'s), made when missing, never a link, no group or other write."""
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            raise Stop("folders", "%s can't be read (%s)" % (path, error.strerror))
+        os.makedirs(path, mode)
+        os.chmod(path, mode)
+        if owner is not None:
+            os.chown(path, owner[0], owner[1])
+        info = os.lstat(path)
+    expected = CONFIG["root_uid"] if owner is None else owner[0]
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected or info.st_mode & 0o022:
+        raise Stop("folders", "%s isn't a folder of uid %d's alone (mode %o, uid %d): nothing is written under it"
+                   % (path, expected, info.st_mode & 0o7777, info.st_uid))
+    if info.st_mode & 0o7777 != mode:
+        os.chmod(path, mode)
+    return path
+
+
+def read_regular(path, limit):
+    """The bytes of the regular file at `path` (never through a link), at most `limit`."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise OSError(errno.EINVAL, "not a regular file of at most %d bytes" % limit)
+        data = b""
+        while True:
+            more = os.read(fd, 1 << 16)
+            if not more:
+                return data
+            data += more
+            if len(data) > limit:
+                raise OSError(errno.EFBIG, "larger than %d bytes" % limit)
+    finally:
+        os.close(fd)
+
+
+def write_all(fd, data):
+    """Writes every byte of `data` to `fd`, retrying partial writes and failing on a 0-byte write."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "short write")
+        view = view[written:]
+
+
+def copy_regular(source, target, mode):
+    """`source`'s bytes (a regular file, never through a link) written to the new file `target`, synced."""
+    src = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(src).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        dst = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+        try:
+            while True:
+                more = os.read(src, 1 << 20)
+                if not more:
+                    break
+                write_all(dst, more)
+            os.fchmod(dst, mode)
+            os.fsync(dst)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
+def write_new(path, data, mode):
+    """`data` at `path`, by a synced temporary file renamed over it."""
+    temporary = "%s.new.%d" % (path, os.getpid())
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        write_all(fd, data)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+    sync_folder(os.path.dirname(path))
+
+
+def sync_folder(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+# MARK: The record
+
+def history_lines():
+    try:
+        text = read_regular(CONFIG["history"], 64 << 20).decode("utf-8", "replace")
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return []
+        raise Stop("record", "%s can't be read (%s): nothing changed" % (CONFIG["history"], error.strerror))
+    return [line.split() for line in text.split("\n") if line.strip()]
+
+
+def record(entries):
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    text = "".join("%s %s\n" % (now, " ".join(entry.split())) for entry in entries)
+    root_folder(CONFIG["trust_folder"])
+    try:
+        fd = os.open(CONFIG["history"], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != CONFIG["root_uid"] or info.st_mode & 0o022:
+                raise OSError(errno.EPERM, "not root's alone")
+            write_all(fd, text.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        raise Stop("record", "%s can't be written (%s)" % (CONFIG["history"], error.strerror))
+
+
+class Publication:
+    """What the record says of the origin: the port published now (`standing`), the last one published (`last`),
+    whether its custody came into doubt since, and every port retired."""
+    def __init__(self, lines):
+        self.standing = self.last = self.chosen = None
+        self.doubt = False
+        self.retired = set()
+        self.first = lines[0][0] if lines else None
+        for words in lines:
+            if len(words) < 2:
+                continue
+            kind = words[1]
+            subject = int(words[2]) if len(words) > 2 and re.fullmatch(r"[0-9]{1,5}", words[2]) else None
+            if kind == "published" and subject is not None:
+                self.standing = self.last = subject
+                self.doubt = False
+            elif kind == "chosen" and subject is not None:
+                self.chosen = subject
+            elif kind == "withdrawn" and subject is not None and subject == self.last:
+                if words[3:4] == ["verified"]:
+                    self.standing = None
+                else:
+                    self.doubt = True
+            elif kind == "unhealthy" and self.standing is not None and any(word == "socket-unit:" for word in words[2:]):
+                # The socket unit lost, or not known to be held, while the mapping stood.
+                self.doubt = True
+            elif kind == "retired" and subject is not None:
+                self.retired.add(subject)
+                if self.standing == subject:
+                    self.standing = None
+
+
+def ports_in(lines):
+    """Every port the record names, in any event."""
+    ports = set()
+    for words in lines:
+        if len(words) < 3:
+            continue
+        if words[1] == "snapshot":
+            ports.update(int(port) for port in words[2].split(",") if re.fullmatch(r"[0-9]{1,5}", port))
+        elif words[1] in ("chosen", "published", "withdrawn", "retired") and re.fullmatch(r"[0-9]{1,5}", words[2]):
+            ports.add(int(words[2]))
+    return ports
+
+
+# MARK: Tailscale
+
+def serve_status():
+    """`tailscale serve status --json` as (config, raw text), or (None, why)."""
+    status, out, err = run([CONFIG["tailscale"], "serve", "status", "--json"])
+    if status != 0:
+        return None, "`tailscale serve status --json` failed (%s)" % (err.strip() or "status %d" % status)
+    try:
+        config = json.loads(out)
+    except ValueError:
+        return None, "`tailscale serve status --json` isn't JSON"
+    if not isinstance(config, dict):
+        return None, "`tailscale serve status --json` isn't an object"
+    return config, out
+
+
+def mapped_ports(config):
+    """Every port the configuration serves on, foreground sessions included; None when a listener can't be read."""
+    ports = set()
+    def walk(part):
+        if not isinstance(part, dict):
+            return False
+        for field in ("TCP", "Web", "AllowFunnel"):
+            keys = part.get(field) or {}
+            if not isinstance(keys, dict):
+                return False
+            for key in keys:
+                tail = key.rsplit(":", 1)[-1]
+                if not re.fullmatch(r"[0-9]{1,5}", tail):
+                    return False
+                ports.add(int(tail))
+        sessions = part.get("Foreground") or {}
+        return isinstance(sessions, dict) and all(walk(session) for session in sessions.values())
+    return ports if walk(config) else None
+
+
+def names(port, raw):
+    """Whether the raw configuration names `:port` anywhere, in any spelling."""
+    return re.search(r":\+?0*%d(?![0-9])" % port, raw) is not None
+
+
+def snapshot_entry(config):
+    ports = mapped_ports(config)
+    return None if ports is None else "snapshot %s" % (",".join(str(port) for port in sorted(ports)) or "-")
+
+
+def withdraw(port, backend_port):
+    """Takes the mapping on `port` off and reads back that neither it nor a route to `backend_port` is served:
+    (verified, words)."""
+    status, _, err = run([CONFIG["tailscale"], "serve", "--tls-terminated-tcp=%d" % port, "off"])
+    said = "" if status == 0 else "`serve … off` failed (%s); " % (err.strip() or "status %d" % status)
+    config, raw = serve_status()
+    if config is None:
+        return False, said + "the readback failed: %s" % raw
+    ports = mapped_ports(config)
+    if ports is None or port in ports:
+        return False, said + "port %d is still served" % port
+    if backend_port is not None and names(backend_port, raw):
+        return False, said + "a route to port %d is still served" % backend_port
+    return True, (said + "read back: gone").strip()
+
+
+def operator():
+    """None when Tailscale has no operator; else the words of the refusal."""
+    status, out, err = run([CONFIG["tailscale"], "debug", "prefs"])
+    if status != 0:
+        return "the Tailscale prefs can't be read (%s)" % (err.strip() or "status %d" % status)
+    try:
+        prefs = json.loads(out)
+    except ValueError:
+        return "the Tailscale prefs aren't JSON"
+    if not isinstance(prefs, dict):
+        return "the Tailscale prefs aren't an object"
+    user = prefs.get("OperatorUser", "")
+    if user == "":
+        return None
+    return ("an account on this computer can change what Tailscale serves (its operator: %s). If nothing else needs it, "
+            "clear it with: sudo /usr/bin/tailscale set --operator= and run this again" % json.dumps(user))
+
+
+# MARK: /proc
+
+def tcp_rows():
+    """/proc/net/tcp's rows as (local, remote, state, uid) with addresses as text; Stop when it can't be read."""
+    path = os.path.join(CONFIG["proc"], "net", "tcp")
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read().decode("ascii", "replace")
+    except OSError as error:
+        raise Stop("proc", "%s can't be read (%s)" % (path, error.strerror))
+    def endpoint(word):
+        address, port = word.split(":")
+        number = int(address, 16)
+        return ".".join(str(number >> shift & 0xFF) for shift in (0, 8, 16, 24)), int(port, 16)
+    rows = []
+    for line in text.split("\n")[1:]:
+        words = line.split()
+        if not words:
+            continue
+        try:
+            if len(words) < 10 or len(words[1]) != 13 or len(words[2]) != 13:
+                raise ValueError
+            rows.append((endpoint(words[1]), endpoint(words[2]), words[3], int(words[7])))
+        except ValueError:
+            raise Stop("proc", "%s holds a row this build can't read" % path)
+    return rows
+
+
+def backend_holder():
+    """(held by root's socket alone, words) for the backend's port."""
+    address, port = CONFIG["backend_address"], CONFIG["backend_port"]
+    rows = [row for row in tcp_rows() if row[2] == "0A" and row[0][1] == port and row[0][0] in (address, "0.0.0.0")]
+    others = [row for row in rows if row[3] != 0 or row[0][0] != address]
+    if others:
+        return False, "uid %d listens on %s:%d" % (others[0][3], others[0][0][0], port)
+    if not rows:
+        return False, "nothing listens on %s:%d" % (address, port)
+    return True, "root's socket holds %s:%d" % (address, port)
+
+
+def old_streams():
+    """How many ESTABLISHED client-side rows still reach seamless 5's backend."""
+    target = (CONFIG["backend_address"], CONFIG["old_backend_port"])
+    return len([row for row in tcp_rows() if row[2] == "01" and row[1] == target])
+
+
+def port_start():
+    try:
+        with open(CONFIG["port_start"], "rb") as handle:
+            text = handle.read(64).decode("ascii", "replace").strip()
+    except OSError as error:
+        raise Stop("preconditions", "%s can't be read (%s): nothing changed" % (CONFIG["port_start"], error.strerror))
+    if not re.fullmatch(r"[0-9]{1,6}", text):
+        raise Stop("preconditions", "ip_unprivileged_port_start isn't a number: nothing changed")
+    return int(text)
+
+
+# MARK: Accounts
+
+def account(name):
+    """(uid, gid) of the account `name` (a name or a number), or None."""
+    status, out, _ = run([CONFIG["getent"], "passwd", str(name)])
+    fields = out.strip().split(":")
+    if status != 0 or len(fields) < 4 or not fields[2].isdigit() or not fields[3].isdigit():
+        return None
+    return int(fields[2]), int(fields[3])
+
+
+def make_account(name):
+    found = account(name)
+    if found is not None:
+        return found
+    status, _, err = run([CONFIG["useradd"], "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", name], deadline=30)
+    found = account(name)
+    if status != 0 or found is None:
+        raise Stop("accounts", "the account %s couldn't be made (%s)" % (name, err.strip() or "status %d" % status))
+    say("made the no-login account %s" % name)
+    return found
+
+
+def as_account(uid, gid, arguments, groups="--clear-groups"):
+    return [CONFIG["setpriv"], "--reuid=%d" % uid, "--regid=%d" % gid, groups, "--"] + arguments
+
+
+# MARK: The toolchain
+
+def platform():
+    if CONFIG["platform"]:
+        return CONFIG["platform"]
+    fields = {}
+    try:
+        with open(CONFIG["os_release"], "rb") as handle:
+            for line in handle.read().decode("utf-8", "replace").split("\n"):
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    fields[key] = value.strip().strip('"')
+    except OSError:
+        pass
+    return "%s%s-%s" % (fields.get("ID", "unknown"), fields.get("VERSION_ID", ""), os.uname().machine)
+
+
+def toolchain():
+    """The verified toolchain's folder, downloading, verifying and unpacking it when it isn't there."""
+    name = platform()
+    entry = CONFIG["toolchains"].get(name)
+    if not isinstance(entry, dict):
+        raise Stop("toolchain", "this updater has no toolchain for %s: nothing changed" % name)
+    version, url, digest = str(entry.get("version", "")), str(entry.get("url", "")), str(entry.get("sha256", ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or not re.fullmatch(r"[0-9A-Za-z._-]{1,40}", version):
+        raise Stop("toolchain", "this updater's toolchain for %s isn't pinned (no SHA-256 in its manifest): a pinned updater is needed; nothing changed" % name)
+    folder = root_folder(CONFIG["toolchain_folder"])
+    home, marker = os.path.join(folder, version), os.path.join(folder, version, ".vibeswitcher-sha256")
+    try:
+        if read_regular(marker, 128).decode("ascii", "replace").strip() == digest and os.path.isfile(os.path.join(home, "usr", "bin", "swift")):
+            return home
+    except OSError:
+        pass
+    staging = os.path.join(folder, ".staging")
+    shutil.rmtree(staging, ignore_errors=True)
+    root_folder(staging, 0o700)
+    archive = os.path.join(staging, "archive.tar.gz")
+    say("downloading the Swift %s toolchain for %s" % (version, name))
+    try:
+        import urllib.request
+        seen = hashlib.sha256()
+        with urllib.request.urlopen(url, timeout=CONFIG["download_deadline"]) as response:
+            fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                while True:
+                    more = response.read(1 << 20)
+                    if not more:
+                        break
+                    seen.update(more)
+                    write_all(fd, more)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except Exception as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise Stop("toolchain", "the toolchain couldn't be downloaded from %s (%s): nothing changed" % (url, error))
+    # Verified before anything of it is unpacked.
+    if seen.hexdigest() != digest:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise Stop("toolchain", "the toolchain archive's SHA-256 is %s, not this updater's %s: it wasn't unpacked, nothing changed"
+                   % (seen.hexdigest(), digest))
+    unpacked = os.path.join(staging, "unpacked")
+    os.mkdir(unpacked, 0o755)
+    status, _, err = run([CONFIG["tar"], "-xzf", archive, "-C", unpacked, "--strip-components=1", "--no-same-owner"], deadline=CONFIG["fetch_deadline"])
+    if status != 0 or not os.path.isfile(os.path.join(unpacked, "usr", "bin", "swift")):
+        shutil.rmtree(staging, ignore_errors=True)
+        raise Stop("toolchain", "the verified toolchain archive couldn't be unpacked (%s): nothing changed" % (last_lines(err, 3) or "no usr/bin/swift in it"))
+    write_new(os.path.join(unpacked, ".vibeswitcher-sha256"), (digest + "\n").encode("ascii"), 0o644)
+    if os.path.lexists(home):
+        aside = "%s.old.%d" % (home, os.getpid())
+        os.rename(home, aside)
+        shutil.rmtree(aside, ignore_errors=True)
+    os.rename(unpacked, home)
+    shutil.rmtree(staging, ignore_errors=True)
+    sync_folder(folder)
+    return home
+
+
+# MARK: The commit
+
+def git_environment():
+    return dict(CONFIG["environment"], HOME="/nonexistent", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+
+
+# What reads a `--from` pack file as the calling account: regular file only, no final symlink, bounded.
+READ_PACK = (
+    "import os, stat, sys\n"
+    "limit = int(sys.argv[2])\n"
+    "try:\n"
+    "    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)\n"
+    "    try:\n"
+    "        info = os.fstat(fd)\n"
+    "        if not stat.S_ISREG(info.st_mode):\n"
+    "            sys.exit('not a regular file')\n"
+    "        if info.st_size > limit:\n"
+    "            sys.exit('larger than %d bytes' % limit)\n"
+    "        total = 0\n"
+    "        out = sys.stdout.buffer\n"
+    "        while True:\n"
+    "            more = os.read(fd, 1 << 16)\n"
+    "            if not more:\n"
+    "                break\n"
+    "            total += len(more)\n"
+    "            if total > limit:\n"
+    "                sys.exit('larger than %d bytes' % limit)\n"
+    "            out.write(more)\n"
+    "        out.flush()\n"
+    "    finally:\n"
+    "        os.close(fd)\n"
+    "except OSError as error:\n"
+    "    sys.exit(error.strerror or str(error))\n"
+)
+
+
+def fetch_commit(commit, source, caller):
+    """The root-only clone checked out at `commit`, its objects taken from `source` (the caller's checkout, read by git
+    running as the caller, or a pack file) and every one checked; the checkout's id compared with `commit`."""
+    clone = CONFIG["clone"]
+    root_folder(os.path.dirname(clone))
+    staging = CONFIG["source_staging"]
+    shutil.rmtree(staging, ignore_errors=True)
+    root_folder(staging, 0o700)
+    pack = os.path.join(staging, "source.pack")
+    git, env = CONFIG["git"], git_environment()
+    limit = CONFIG["pack_max_bytes"]
+    try:
+        if os.path.isdir(source):
+            # Git runs in the account's folder as the account, never as root; root takes only its output (bounded).
+            status, err = run_to_file(
+                as_account(caller[0], caller[1], [git, "-C", source, "pack-objects", "--revs", "--stdout", "-q"]),
+                pack, 0o600, limit, deadline=CONFIG["fetch_deadline"], env=env, stdin=(commit + "\n").encode("ascii"))
+            if status != 0:
+                raise Stop("commit", "%s doesn't hold commit %s (%s): nothing installed changed"
+                           % (source, commit, last_lines(err, 3) or "status %d" % status))
+        else:
+            reader = [sys.executable, "-I", "-S", "-c", READ_PACK, source, str(limit)]
+            status, err = run_to_file(
+                as_account(caller[0], caller[1], reader),
+                pack, 0o600, limit, deadline=CONFIG["fetch_deadline"], env=env)
+            if status != 0:
+                raise Stop("commit", "%s is neither a checkout nor a pack file (%s): nothing installed changed"
+                           % (source, last_lines(err, 1).strip() or "status %d" % status))
+        if not os.path.isdir(os.path.join(clone, ".git")):
+            status, _, err = run([git, "init", "--quiet", clone], deadline=60, env=env)
+            if status != 0:
+                raise Stop("commit", "the root-only clone %s couldn't be made (%s)" % (clone, last_lines(err, 3)))
+        root_folder(clone)
+        root_folder(os.path.join(clone, ".git"))
+        inside = [git, "-C", clone, "-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"]
+        packed = os.open(pack, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        steps = [
+            (inside + ["index-pack", "--stdin", "--strict"], packed),
+            (inside + ["cat-file", "-e", commit + "^{commit}"], None),
+            (inside + ["checkout", "--quiet", "--force", "--detach", commit], None),
+            (inside + ["clean", "-fdxq"], None),
+        ]
+        for arguments, stdin in steps:
+            try:
+                status, _, err = run(arguments, deadline=CONFIG["fetch_deadline"], env=env, stdin=stdin)
+            finally:
+                if stdin is not None:
+                    os.close(stdin)
+            if status != 0:
+                raise Stop("commit", "commit %s couldn't be taken from %s (git %s: %s): nothing installed changed"
+                           % (commit, source, arguments[len(inside)], last_lines(err, 3) or "status %d" % status))
+        status, out, err = run(inside + ["rev-parse", "HEAD"], deadline=60, env=env)
+        if status != 0 or out.strip() != commit:
+            raise Stop("commit", "the root-only clone is at %s, not the commit you typed, %s: nothing installed changed"
+                       % (out.strip() or "nothing (%s)" % last_lines(err, 1), commit))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return clone
+
+
+# MARK: The build and the staged publication
+
+def build(clone, swift_home, builder):
+    """The product's path, built from `clone` as the build account in its own folders."""
+    folder = root_folder(CONFIG["build_folder"], 0o700, owner=builder)
+    for name in ("home", "cache", "tmp", "scratch"):
+        root_folder(os.path.join(folder, name), 0o700, owner=builder)
+    scratch = os.path.join(folder, "scratch")
+    env = {"HOME": os.path.join(folder, "home"), "XDG_CACHE_HOME": os.path.join(folder, "cache"), "TMPDIR": os.path.join(folder, "tmp"),
+           "PATH": "%s:/usr/bin:/bin" % os.path.join(swift_home, "usr", "bin"), "LANG": "C"}
+    # Root never deletes or reads through these folders: they're the build account's, and a link planted there would
+    # take root anywhere (the product is taken as that account, `take_product`).
+    product = os.path.join(scratch, "release", PROGRAM)
+    say("building %s as %s (this takes a while)" % (PROGRAM, CONFIG["build_account"]))
+    status, out, err = run(as_account(builder[0], builder[1], [
+        os.path.join(swift_home, "usr", "bin", "swift"), "build", "--package-path", clone, "--scratch-path", scratch, "-c", "release",
+        "--product", PROGRAM, "--static-swift-stdlib", "--only-use-versions-from-resolved-file"], groups="--init-groups"),
+        deadline=CONFIG["build_deadline"], env=env)
+    if status != 0:
+        raise Stop("build", "the build failed (%s): the installed version is unchanged\n%s"
+                   % ("status %d" % status if status >= 0 else err.strip(), last_lines(out + "\n" + err)))
+    return product
+
+
+# What reads the product as the build account: the regular file itself, never through a final link.
+READ_PRODUCT = ("import os, shutil, stat, sys; fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC); "
+                "stat.S_ISREG(os.fstat(fd).st_mode) or sys.exit('not a regular file'); shutil.copyfileobj(os.fdopen(fd, 'rb'), sys.stdout.buffer)")
+
+
+def take_product(product, target, builder):
+    """The built product's bytes, read as the build account (its folders are that account's: a link there reaches only
+    what that account can read; root never reads or deletes through them), a regular file and never through a final
+    link, written to the new root-only file `target`, synced."""
+    dst = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700)
+    try:
+        reader = [sys.executable, "-I", "-S", "-c", READ_PRODUCT, product]
+        status, _, err = run(as_account(builder[0], builder[1], reader), deadline=120, stdout=dst)
+        os.fsync(dst)
+        if status != 0 or os.fstat(dst).st_size == 0:
+            raise OSError(errno.EINVAL, last_lines(err, 1).strip() or "nothing read (status %d)" % status)
+        os.fchmod(dst, 0o755)
+    finally:
+        os.close(dst)
+
+
+def stage(clone, product, uid, port, builder):
+    """Everything to publish, staged in root-only folders and checked: (staging folder, [(staged, final, is folder)])."""
+    libexec = root_folder(CONFIG["libexec"])
+    staging = os.path.join(libexec, ".vibeswitcher-staging")
+    shutil.rmtree(staging, ignore_errors=True)
+    root_folder(staging, 0o700)
+    try:
+        return staging, staged_moves(clone, product, uid, port, libexec, staging, builder)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def staged_moves(clone, product, uid, port, libexec, staging, builder):
+    moves = []
+    try:
+        take_product(product, os.path.join(staging, PROGRAM), builder)
+    except OSError as error:
+        raise Stop("build", "the built %s can't be read as %s (%s): the installed version is unchanged" % (PROGRAM, CONFIG["build_account"], error.strerror))
+    moves.append((os.path.join(staging, PROGRAM), os.path.join(libexec, PROGRAM)))
+    # The page files, from the commit's tree (none before T3). A commit with none publishes an empty folder: the
+    # earlier commit's pages are never left served beside a program that didn't ship them.
+    web = os.path.join(clone, "Resources", "endpoint-web")
+    staged_web = os.path.join(staging, "web")
+    os.makedirs(staged_web, 0o755)
+    if os.path.isdir(web) and not os.path.islink(web):
+        for folder, folders, files in os.walk(web):
+            target = os.path.join(staged_web, os.path.relpath(folder, web))
+            os.makedirs(target, 0o755, exist_ok=True)
+            for name in folders + files:
+                if os.path.islink(os.path.join(folder, name)):
+                    raise Stop("build", "the commit's page file %s is a link: the installed version is unchanged" % os.path.join(folder, name))
+            for name in files:
+                try:
+                    copy_regular(os.path.join(folder, name), os.path.join(target, name), 0o644)
+                except OSError as error:
+                    raise Stop("build", "the commit's page file %s isn't a regular file (%s): the installed version is unchanged" % (os.path.join(folder, name), error.strerror))
+    moves.append((staged_web, CONFIG["web_folder"]))
+    # The units, rendered from the commit's templates.
+    for unit in (SOCKET_UNIT, SERVICE_UNIT):
+        try:
+            text = read_regular(os.path.join(clone, "scripts", "endpoint", "units", unit), 1 << 14).decode("utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise Stop("build", "the commit has no unit template %s (%s): the installed version is unchanged" % (unit, error))
+        text = text.replace("@UID@", str(uid)).replace("@PORT@", str(port))
+        if "@" in text:
+            raise Stop("build", "the commit's unit template %s has a field this updater doesn't know: the installed version is unchanged" % unit)
+        fd = os.open(os.path.join(staging, unit), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
+        try:
+            write_all(fd, text.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        moves.append((os.path.join(staging, unit), os.path.join(root_folder(CONFIG["unit_folder"]), unit)))
+    return moves
+
+
+def publish_staged(moves):
+    """Each staged file renamed into place (a folder: the old one moved aside first, then removed)."""
+    for staged, final in moves:
+        if os.path.isdir(staged):
+            root_folder(os.path.dirname(final))
+            aside = None
+            if os.path.lexists(final):
+                aside = "%s.old.%d" % (final, os.getpid())
+                os.rename(final, aside)
+            os.rename(staged, final)
+            if aside:
+                shutil.rmtree(aside, ignore_errors=True)
+        else:
+            os.replace(staged, final)
+        sync_folder(os.path.dirname(final))
+
+
+# MARK: The origin's port
+
+def seen_ports(lines, clone=None):
+    """Every port any record shows served here, and the records that couldn't be read."""
+    ports, gaps = ports_in(lines), []
+    config, raw = serve_status()
+    now = mapped_ports(config) if config is not None else None
+    if now is None:
+        raise Stop("origin", "what Tailscale serves now can't be read (%s): nothing changed" % (raw if config is None else "a listener this build can't read"))
+    ports |= now
+    for pattern in CONFIG["saved_snapshots"]:
+        for path in sorted(glob.glob(os.path.join(clone, pattern))) if clone else []:
+            try:
+                text = read_regular(path, 1 << 20).decode("utf-8", "replace")
+            except OSError:
+                gaps.append(path)
+                continue
+            try:
+                saved = mapped_ports(json.loads(text))
+            except ValueError:
+                saved = None
+            # A snapshot this build can't read as a configuration: every number in it counts as a port.
+            ports |= saved if saved is not None else set(int(number) for number in re.findall(r"(?<![0-9])[0-9]{2,5}(?![0-9])", text))
+    status, out, err = run([CONFIG["journalctl"], "-u", "tailscaled", "--no-pager", "-o", "cat"], deadline=CONFIG["journal_deadline"])
+    if status != 0:
+        gaps.append("the tailscaled journal (%s)" % (err.strip() or "status %d" % status))
+    else:
+        for line in out.split("\n"):
+            if "serve" in line.lower() or "funnel" in line.lower():
+                ports.update(int(number) for number in re.findall(r"(?<![0-9])[0-9]{2,5}(?![0-9])", line) if int(number) <= 65535)
+    return ports, gaps
+
+
+def ask(question):
+    """The answer typed at the terminal to `question`, shown there."""
+    try:
+        with open(CONFIG["tty_out"], "a") as out:
+            out.write(question)
+            out.flush()
+        with open(CONFIG["tty_in"], "r") as answer:
+            return answer.readline().strip()
+    except OSError as error:
+        raise Stop("origin", "no terminal to ask at (%s): nothing changed" % error.strerror)
+
+
+def settle_origin(lines, clone=None):
+    """The origin's port and whether it has to be published: the one published now when its custody isn't in doubt and
+    Tailscale still serves it; the last one again when it was only withdrawn (verified); else, after retiring an origin
+    in doubt, a port no record shows, confirmed at the terminal and recorded as chosen."""
+    state = Publication(lines)
+    config, raw = serve_status()
+    if config is None:
+        raise Stop("origin", "what Tailscale serves now can't be read (%s): nothing changed" % raw)
+    served = mapped_ports(config)
+    if served is None:
+        raise Stop("origin", "Tailscale's serve configuration has a listener this build can't read: nothing changed")
+    entry = snapshot_entry(config)
+    if entry:
+        record([entry])
+    if state.last is not None and not state.doubt and state.last not in state.retired:
+        return state.last, not (state.standing == state.last and state.last in served)
+    if state.last is not None and state.last not in state.retired:
+        # Custody in doubt since it was published: off (read back), retired, never published again.
+        if state.last in served or state.standing is not None:
+            verified, words = withdraw(state.last, CONFIG["backend_port"])
+            record(["withdrawn %d %s %s" % (state.last, "verified" if verified else "unverified", words)])
+            if not verified:
+                raise Stop("origin", "port %d, whose custody is in doubt, is still served and couldn't be taken off (%s): nothing else changed" % (state.last, words))
+        record(["retired %d custody in doubt since it was published (the record's unverified withdrawal or lost socket unit)" % state.last])
+        say("port %d is retired: the record shows its custody in doubt since it was published" % state.last)
+        lines = history_lines()
+    if state.chosen is not None and state.last != state.chosen and state.chosen not in state.retired and state.chosen not in served:
+        # Confirmed at an earlier run that stopped before it published.
+        return state.chosen, True
+    ports, gaps = seen_ports(lines, clone)
+    avoid = ports | state.retired | {CONFIG["old_port"], CONFIG["old_backend_port"], CONFIG["backend_port"]}
+    port = next((candidate for candidate in range(CONFIG["first_port"], 65536) if candidate not in avoid), None)
+    if port is None:
+        raise Stop("origin", "no port from %d up is free of every record: nothing changed" % CONFIG["first_port"])
+    since = state.first or "now (this is the first record)"
+    question = (
+        "\nThe endpoint's https origin will be port %d of this computer's Tailscale name.\n"
+        "  Ports the records show served here before: %s. Port %d is in none of them.\n"
+        "%s"
+        "  No record can show what was served before %s: a page your account served on this port\n"
+        "  before then could still answer in a browser that kept it. That limit is accepted by going on.\n"
+        "Type yes to use port %d: "
+        % (port, ", ".join(str(seen) for seen in sorted(ports)) or "none", port,
+           "".join("  Not readable, so not counted: %s.\n" % gap for gap in gaps), since, port))
+    if ask(question) != "yes":
+        raise Stop("origin", "port %d wasn't confirmed: nothing is published, nothing else changed" % port)
+    record(["chosen %d" % port])
+    return port, True
+
+
+# MARK: The endpoint's units
+
+def systemctl(*arguments, deadline=60):
+    return run([CONFIG["systemctl"]] + list(arguments), deadline=deadline)
+
+
+def verify_endpoint(endpoint):
+    """None once the socket unit holds the backend as root, the service runs as the endpoint's account and its pin
+    file is written; else, after `start_wait`, what is missing."""
+    until = time.monotonic() + CONFIG["start_wait"]
+    while True:
+        held, words = backend_holder()
+        missing = None if held else "%s: the socket unit doesn't hold it" % words
+        if missing is None:
+            status, out, _ = systemctl("show", "-p", "MainPID", "--value", SERVICE_UNIT, deadline=CONFIG["deadline"])
+            pid = out.strip()
+            if status != 0 or not pid.isdigit() or int(pid) <= 0:
+                missing = "%s isn't running" % SERVICE_UNIT
+            else:
+                try:
+                    owner = os.stat(os.path.join(CONFIG["proc"], pid)).st_uid
+                    if owner != endpoint[0]:
+                        missing = "%s runs as uid %d, not %s" % (SERVICE_UNIT, owner, CONFIG["endpoint_account"])
+                except OSError:
+                    missing = "%s isn't running (no /proc/%s)" % (SERVICE_UNIT, pid)
+        if missing is None:
+            try:
+                if not stat.S_ISREG(os.lstat(CONFIG["pin_file"]).st_mode):
+                    missing = "%s isn't a regular file" % CONFIG["pin_file"]
+            except OSError:
+                missing = "the endpoint hasn't written %s" % CONFIG["pin_file"]
+        if missing is None or time.monotonic() >= until:
+            return missing
+        time.sleep(CONFIG["poll"])
+
+
+def publish_mapping(port):
+    """The mapping set and read back, then recorded; anything else leaves nothing published."""
+    backend = "%s:%d" % (CONFIG["backend_address"], CONFIG["backend_port"])
+    status, out, err = run(list(CONFIG["guard"]) + ["--check"], deadline=60)
+    if status != 0:
+        raise Stop("publish", "the guard's check doesn't pass (%s): nothing is published" % (out.strip().replace("\n", "; ") or err.strip() or "status %d" % status))
+    status, _, err = run([CONFIG["tailscale"], "serve", "--bg", "--yes", "--tls-terminated-tcp=%d" % port, "--proxy-protocol=2", "tcp://" + backend], deadline=30)
+    config, raw = serve_status()
+    entry = ((config or {}).get("TCP") or {}).get(str(port)) if config is not None else None
+    if status != 0 or not isinstance(entry, dict) or entry.get("TCPForward") != backend:
+        left = take_off(port, None, "the publication failed (%s)" % (err.strip() or "not read back"))
+        raise Stop("publish", "the mapping on port %d couldn't be set and read back (%s): %s" % (port, err.strip() or (raw if config is None else "its entry isn't the endpoint's"), left))
+    try:
+        record(["published %d %s" % (port, backend)])
+    except Stop as stop:
+        left = take_off(port, None, "its publication couldn't be recorded")
+        raise Stop("publish", "%s, so the mapping was taken off again: %s" % (stop.words, left))
+    say("published: https port %d -> %s" % (port, backend))
+
+
+def take_off(port, backend_port, why):
+    """The mapping on `port` taken off, read back and recorded: the words for what is left published. Never "nothing
+    is published" unless the readback said so; an unverified withdrawal is recorded, so the guard tries it again at
+    each pass, and the origin's custody is in doubt."""
+    verified, words = withdraw(port, backend_port)
+    line = "withdrawn %d %s %s; %s" % (port, "verified" if verified else "unverified", why, words)
+    try:
+        record([line])
+        kept = ""
+    except Stop as stop:
+        kept = "; and %s, so the record doesn't say so" % stop.words
+    if verified:
+        return "nothing is published (port %d taken off and read back%s)" % (port, kept)
+    return "port %d may still be published: its withdrawal didn't verify (%s); custody is in doubt%s" % (port, words, kept)
+
+
+def cutover(wait):
+    """0 when no old stream remains, 3 while some do after `wait` seconds."""
+    until = time.monotonic() + wait
+    while True:
+        count = old_streams()
+        if count == 0:
+            say("cutover complete: no stream to %s:%d remains" % (CONFIG["backend_address"], CONFIG["old_backend_port"]))
+            return 0
+        if time.monotonic() >= until:
+            say("cutover pending: %d old stream%s open to %s:%d (seamless 5's listener gets nothing new; run this again, or `--cutover`, to look again)"
+                % (count, "" if count == 1 else "s", CONFIG["backend_address"], CONFIG["old_backend_port"]))
+            return 3
+        time.sleep(CONFIG["poll"])
+
+
+def caller_uid():
+    uid = CONFIG["sudo_uid"] if CONFIG["sudo_uid"] is not None else os.environ.get("SUDO_UID", "")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", str(uid)):
+        raise Stop("caller", "run it with sudo from your own account (no SUDO_UID of an account's): nothing changed")
+    return int(uid)
+
+
+def preconditions():
+    start = port_start()
+    if start <= CONFIG["backend_port"]:
+        raise Stop("preconditions", "ip_unprivileged_port_start is %d, so an account could bind port %d: nothing changed" % (start, CONFIG["backend_port"]))
+    refusal = operator()
+    if refusal:
+        raise Stop("preconditions", "%s: nothing changed" % refusal)
+
+
+def take_commit(commit, source, uid):
+    """The root-only clone at `commit` (nothing installed changes by it)."""
+    caller = account(uid)
+    if caller is None:
+        raise Stop("caller", "uid %d has no account here: nothing changed" % uid)
+    return fetch_commit(commit, source, caller)
+
+
+def install(clone, uid, port, builder):
+    """The clone's commit built and everything staged; nothing installed has changed until `publish_staged`."""
+    product = build(clone, toolchain(), builder)
+    return stage(clone, product, uid, port, builder)
+
+
+def setup(commit, source):
+    uid = caller_uid()
+    preconditions()
+    ours = os.path.isfile(os.path.join(CONFIG["unit_folder"], SOCKET_UNIT))
+    held, words = backend_holder()
+    listening = [row for row in tcp_rows() if row[2] == "0A" and row[0][1] == CONFIG["backend_port"]]
+    if listening and not (held and ours):
+        raise Stop("preconditions", "port %d is taken (%s): nothing changed" % (CONFIG["backend_port"], words))
+    root_folder(CONFIG["trust_folder"])
+    # The commit first (it changes nothing installed): the origin's port is settled with its saved snapshots too.
+    clone = take_commit(commit, source, uid)
+    port, to_publish = settle_origin(history_lines(), clone)
+    endpoint = make_account(CONFIG["endpoint_account"])
+    builder = make_account(CONFIG["build_account"])
+    root_folder(os.path.join(CONFIG["trust_folder"], str(uid)))
+    staging, moves = install(clone, uid, port, builder)
+    units = [move for move in moves if move[1].startswith(CONFIG["unit_folder"] + "/")]
+    publish_staged([move for move in moves if move not in units])
+    say("installed %s at commit %s" % (os.path.join(CONFIG["libexec"], PROGRAM), commit))
+    status, _, err = systemctl("enable", "--now", GUARD_TIMER)
+    if status != 0:
+        raise Stop("guard", "the guard's timer couldn't be enabled (%s): nothing is published" % (err.strip() or "status %d" % status))
+
+    # (1) Seamless 5's mapping off, and read back, before anything of its units goes.
+    old, old_backend = CONFIG["old_port"], CONFIG["old_backend_port"]
+    config, raw = serve_status()
+    served = mapped_ports(config) if config is not None else None
+    if served is None or old in served or names(old_backend, raw):
+        verified, words = withdraw(old, old_backend)
+        record(["withdrawn %d %s seamless 5's mapping; %s" % (old, "verified" if verified else "unverified", words)])
+        if not verified:
+            raise Stop("migration step 1", "seamless 5's mapping isn't off (%s): its units stay, nothing is published" % words)
+        say("seamless 5's mapping of port %d is off (read back)" % old)
+    # (2) Its units.
+    name = "vibeswitcher-serve-%d" % uid
+    old_units = [os.path.join(CONFIG["unit_folder"], name + suffix) for suffix in (".service", ".socket")]
+    if any(os.path.lexists(unit) for unit in old_units):
+        status, _, err = systemctl("disable", "--now", name + ".service", name + ".socket")
+        if status != 0:
+            raise Stop("migration step 2", "seamless 5's units couldn't be stopped (%s): nothing is published" % (err.strip() or "status %d" % status))
+        for unit in old_units:
+            try:
+                os.unlink(unit)
+            except OSError:
+                pass
+        if not glob.glob(os.path.join(CONFIG["unit_folder"], "vibeswitcher-serve-*.socket")):
+            try:
+                os.unlink(CONFIG["old_passer"])
+                os.rmdir(os.path.dirname(CONFIG["old_passer"]))
+            except OSError:
+                pass
+        say("seamless 5's units are removed")
+    # (3) The endpoint's units, started and verified.
+    publish_staged(units)
+    shutil.rmtree(staging, ignore_errors=True)
+    clear_pin()
+    for arguments in (["daemon-reload"], ["enable", "--now", SOCKET_UNIT], ["is-active", "--quiet", SOCKET_UNIT],
+                      ["enable", SERVICE_UNIT], ["restart", SERVICE_UNIT]):
+        status, _, err = systemctl(*arguments)
+        if status != 0:
+            raise Stop("migration step 3", "`systemctl %s` failed (%s): %s" % (" ".join(arguments), err.strip() or "status %d" % status,
+                                                                          step3_left(port, to_publish, "the setup's endpoint didn't start")))
+    missing = verify_endpoint(endpoint)
+    if missing:
+        raise Stop("migration step 3", "%s: %s" % (missing, step3_left(port, to_publish, "the setup's endpoint didn't verify (%s)" % missing)))
+    # (4) Only then the mapping.
+    if to_publish:
+        publish_mapping(port)
+    else:
+        say("https port %d is already published" % port)
+    return cutover(CONFIG["cutover_wait"])
+
+
+def clear_pin():
+    """The pin the running endpoint wrote, gone before a restart: only the restarted endpoint's own pin verifies it
+    (the unit keeps its runtime folder across restarts, so the old one would)."""
+    try:
+        os.unlink(CONFIG["pin_file"])
+    except OSError:
+        pass
+
+
+def step3_left(port, to_publish, why):
+    """A setup run again over a published origin whose endpoint then fails: the standing mapping comes off too."""
+    if to_publish:
+        return "nothing is published"
+    return take_off(port, CONFIG["backend_port"], why)
+
+
+def update(commit, source):
+    uid = caller_uid()
+    preconditions()
+    if not os.path.isfile(os.path.join(CONFIG["unit_folder"], SOCKET_UNIT)) or not os.path.isdir(os.path.join(CONFIG["trust_folder"], str(uid))):
+        raise Stop("preconditions", "the endpoint isn't set up for uid %d: run the setup line first; nothing changed" % uid)
+    endpoint, builder = account(CONFIG["endpoint_account"]), account(CONFIG["build_account"])
+    if endpoint is None or builder is None:
+        raise Stop("preconditions", "the endpoint's accounts are missing: run the setup line first; nothing changed")
+    clone = take_commit(commit, source, uid)
+    port, to_publish = settle_origin(history_lines(), clone)
+    staging, moves = install(clone, uid, port, builder)
+    publish_staged(moves)
+    shutil.rmtree(staging, ignore_errors=True)
+    say("installed %s at commit %s" % (os.path.join(CONFIG["libexec"], PROGRAM), commit))
+    failed = None
+    clear_pin()
+    for arguments in (["daemon-reload"], ["restart", SERVICE_UNIT]):
+        status, _, err = systemctl(*arguments)
+        if status != 0:
+            failed = "`systemctl %s` failed (%s)" % (" ".join(arguments), err.strip() or "status %d" % status)
+            break
+    failed = failed or verify_endpoint(endpoint)
+    if failed:
+        # The new version doesn't hold the backend as it must: whatever is published comes off.
+        left = "nothing is published" if to_publish else take_off(port, CONFIG["backend_port"], "the updated endpoint didn't verify (%s)" % failed)
+        raise Stop("restart", "%s: %s" % (failed, left))
+    if to_publish:
+        publish_mapping(port)
+    return cutover(0)
+
+
+def main(argv):
+    os.umask(0o022)
+    usage = "usage: vibeswitcher-endpoint-update [--setup] <commit: 40 hex digits> --from <checkout or pack file> | --cutover"
+    try:
+        if argv == ["--cutover"]:
+            return cutover(CONFIG["cutover_wait"])
+        first = argv[1:] if argv[:1] == ["--setup"] else argv
+        if len(first) != 3 or first[1] != "--from" or not re.fullmatch(r"[0-9a-f]{40}", first[0]) or not first[2].startswith("/"):
+            sys.stderr.write(usage + "\n")
+            return 64
+        return (setup if argv[:1] == ["--setup"] else update)(first[0], first[2])
+    except Stop as stop:
+        sys.stderr.write("vibeswitcher-endpoint-update: stopped at %s: %s\n" % (stop.step, stop.words))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

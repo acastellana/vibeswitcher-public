@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en" data-build="reader">
+<head>
+<meta charset="utf-8">
+<!-- The page runs its own scripts and styles and nothing else: no inline code, no remote image, font or script, and
+     no string parsed as HTML (Trusted Types with no policy). The node sends the same as a header, with its socket's
+     address in connect-src and frame-ancestors, which a meta policy can't carry. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f1f21">
+<meta name="referrer" content="no-referrer">
+<title>VibeSwitcher</title>
+<link rel="icon" href="icon.png" type="image/png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+<!-- Every module app.js imports, asked for at once instead of as each import is found (D26: a cold load on a slow link
+     waited on four rounds of it). tests/preload.test.mjs keeps the list exactly app.js's static imports. -->
+<link rel="modulepreload" href="js/acceptstart.js">
+<link rel="modulepreload" href="js/acting.js">
+<link rel="modulepreload" href="js/actions.js">
+<link rel="modulepreload" href="js/activity.js">
+<link rel="modulepreload" href="js/brief.js">
+<link rel="modulepreload" href="js/cardparts.js">
+<link rel="modulepreload" href="js/chatops.js">
+<link rel="modulepreload" href="js/composing.js">
+<link rel="modulepreload" href="js/conversation.js">
+<link rel="modulepreload" href="js/copying.js">
+<link rel="modulepreload" href="js/devports.js">
+<link rel="modulepreload" href="js/dictate.js">
+<link rel="modulepreload" href="js/dom.js">
+<link rel="modulepreload" href="js/errandcards.js">
+<link rel="modulepreload" href="js/forecast.js">
+<link rel="modulepreload" href="js/glance.js">
+<link rel="modulepreload" href="js/heldconfig.js">
+<link rel="modulepreload" href="js/i18n.js">
+<link rel="modulepreload" href="js/images.js">
+<link rel="modulepreload" href="js/keys.js">
+<link rel="modulepreload" href="js/kit.js">
+<link rel="modulepreload" href="js/lasting.js">
+<link rel="modulepreload" href="js/leadwords.js">
+<link rel="modulepreload" href="js/mail.js">
+<link rel="modulepreload" href="js/marks.js">
+<link rel="modulepreload" href="js/network.js">
+<link rel="modulepreload" href="js/nodeid.js">
+<link rel="modulepreload" href="js/notify.js">
+<link rel="modulepreload" href="js/passkey.js">
+<link rel="modulepreload" href="js/peer.js">
+<link rel="modulepreload" href="js/plugincard.js">
+<link rel="modulepreload" href="js/push.js">
+<link rel="modulepreload" href="js/reader.js">
+<link rel="modulepreload" href="js/readerbuild.js">
+<link rel="modulepreload" href="js/roadmap.js">
+<link rel="modulepreload" href="js/runnable.js">
+<link rel="modulepreload" href="js/sendways.js">
+<link rel="modulepreload" href="js/showtray.js">
+<link rel="modulepreload" href="js/socket.js">
+<link rel="modulepreload" href="js/store.js">
+<link rel="modulepreload" href="js/talk.js">
+<link rel="modulepreload" href="js/text.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/viewport.js">
+<link rel="modulepreload" href="js/views/alldone.js">
+<link rel="modulepreload" href="js/views/attach.js">
+<link rel="modulepreload" href="js/views/cards.js">
+<link rel="modulepreload" href="js/views/chat.js">
+<link rel="modulepreload" href="js/views/composer.js">
+<link rel="modulepreload" href="js/views/drive.js">
+<link rel="modulepreload" href="js/views/folderpicker.js">
+<link rel="modulepreload" href="js/views/frame.js">
+<link rel="modulepreload" href="js/views/inspector.js">
+<link rel="modulepreload" href="js/views/lead.js">
+<link rel="modulepreload" href="js/views/left.js">
+<link rel="modulepreload" href="js/views/mail.js">
+<link rel="modulepreload" href="js/views/network.js">
+<link rel="modulepreload" href="js/views/node.js">
+<link rel="modulepreload" href="js/views/nodeid.js">
+<link rel="modulepreload" href="js/views/offers.js">
+<link rel="modulepreload" href="js/views/own.js">
+<link rel="modulepreload" href="js/views/palette.js">
+<link rel="modulepreload" href="js/views/project.js">
+<link rel="modulepreload" href="js/views/records.js">
+<link rel="modulepreload" href="js/views/results.js">
+<link rel="modulepreload" href="js/views/right.js">
+<link rel="modulepreload" href="js/views/roadmap.js">
+<link rel="modulepreload" href="js/views/sendmenu.js">
+<link rel="modulepreload" href="js/views/sent.js">
+<link rel="modulepreload" href="js/views/session.js">
+<link rel="modulepreload" href="js/views/settings.js">
+<link rel="modulepreload" href="js/views/sheet.js">
+<link rel="modulepreload" href="js/views/stats.js">
+<link rel="modulepreload" href="js/views/terminal.js">
+<link rel="modulepreload" href="js/views/twocol.js">
+<link rel="modulepreload" href="js/waits.js">
+<link rel="modulepreload" href="js/wire.js">
+<link rel="modulepreload" href="js/words.js">
+<link rel="modulepreload" href="wire/validators.js">
+</head>
+<body>
+<div id="app" class="app" data-route="home">
+  <!-- What shows until the scripts run: the projects' column and the centre, empty. app.js replaces it. -->
+  <nav class="left" aria-hidden="true"></nav>
+  <main class="centre-wrap"></main>
+</div>
+<noscript><p class="noscript">VibeSwitcher's web client needs JavaScript.</p></noscript>
+</body>
+</html>

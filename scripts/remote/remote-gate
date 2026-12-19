@@ -1,0 +1,709 @@
+#!/bin/bash
+# scripts/remote/remote-gate open --by WHO VERB [ARGUMENT...] | remote-gate verbs: the far end of every remote action
+# (docs/process/v2-remote-workers.md), in open mode: run in the node's own account over ordinary ssh,
+#   ssh HOST ~/.vibeswitcher/remote/bin/remote-gate open --by WHO VERB ARGS…
+# (scripts/remote/push-gate puts it there). WHO is the asking node, project and task, ^[A-Za-z0-9._/-]{1,120}$. It
+# answers one closed verb table (below; `remote-gate verbs` prints it), keeps each job in a folder of its own, and runs
+# a job's agent in a kept, warm checkout with this machine's own Claude login and toolchain (scripts/remote/remote-job).
+# Strict mode (a restricted account, a forced command: CONTRACT-remote-worker-strict.md) will serve the same table from
+# SSH_ORIGINAL_COMMAND; it isn't built, and `remote-gate strict` is refused.
+#
+# A verb or argument that doesn't match its line is refused: exit 2, one line "remote-gate: refused: WHY" on stderr,
+# nothing on stdout, and no job, cache or lane touched. The gate's own failure (a git that failed, a full disk): exit 1,
+# "remote-gate: WHY". Whatever the mode: it refuses to run as root; every call is logged on this end
+# (~/.vibeswitcher/remote/log: time, WHO, verb, job, outcome; never stdin); no verb merges, pushes or opens a shell;
+# nothing asks for or carries a code.
+#
+# Its files, under ~/.vibeswitcher/remote/:
+#   bin/remote-gate, bin/remote-job   this script and the job's (push-gate's copies)
+#   config         key=value, each optional: jobs_cap (lanes, default 2), heavy_slots (default 1), nice (default 5),
+#                  agent (claude's absolute path: push-gate writes it, from a login shell, since ssh's PATH lacks
+#                  ~/.local/bin; else claude on PATH, else ~/.local/bin/claude), bundle_max_mb (default 2048)
+#   repos/ROOT.git the repository cache, one bare repository a root commit: what `have` answers from, where `put` fetches
+#   jobs/JOB/      a job's folder: its bundle, brief, state, progress log, result bundle and report
+#   lanes/ROOT/N   the kept checkouts jobs run in, N from 1 to jobs_cap, each one's .build kept from job to job
+#   slots/N        which job holds lane N now (remote-job)
+#   log            a line a call
+# REMOTE_GATE_UID (tests only) is the uid the root check reads, and only for an account that isn't root: it can only
+# make the gate refuse.
+set -u -o pipefail
+umask 077
+export LC_ALL=C
+unset IFS CDPATH BASH_ENV ENV GLOBIGNORE
+for name in $(compgen -e); do
+    case $name in GIT_*) unset "$name" ;; esac
+done
+PATH=${PATH:-/usr/bin:/bin}:/usr/bin:/bin:/usr/sbin:/sbin
+
+# ===== The verb table: NAME | ARGUMENTS | STDIN CAP (bytes) | MODES, one line a verb. A verb is one line here, one
+# function verb_NAME below and one test in RemoteGateScriptTests. ARGUMENTS: "-" for none, else a pattern over the words
+# after the verb, JOB standing for a job's id.
+verb_table='free   | -                       | 0          | open strict
+have   | -                       | 82000      | open strict
+put    | JOB                     | 2147483648 | open strict
+brief  | JOB                     | 65536      | open strict
+run    | JOB                     | 0          | open strict
+status | JOB                     | 0          | open strict
+get    | JOB (bundle|report|log) | 0          | open strict
+stop   | JOB                     | 0          | open strict
+list   | -                       | 0          | open strict
+forget | JOB                     | 0          | open strict'
+job_re='[a-z0-9][a-z0-9-]{0,63}'
+
+remote=${HOME:-/nonexistent}/.vibeswitcher/remote
+jobs=$remote/jobs repos=$remote/repos
+who="-" verb="-" job="-" what="" outcome="" logged="" locked="" mystart=""
+self=${BASH_SOURCE[0]}
+[[ $self == /* ]] || self=$PWD/$self
+here=$(cd "$(dirname "$self")" && pwd)
+
+# ===== The call's log, its refusals and failures.
+# A word for the log or a message: one line, no control characters, cut.
+shown() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c 1-"${2:-120}"; }
+now() { date +%s; }
+# Every call, a line: time, WHO, verb, job, outcome. Never stdin.
+log_call() {
+    [[ -n $logged ]] && return 0
+    logged=1
+    [[ ${HOME:-} == /* && -d $HOME ]] || return 0
+    mkdir -p "$remote" 2> /dev/null && printf '%s %s %s %s %s\n' "$(now)" "$(shown "$who")" "$(shown "$verb" 20)" "$(shown "$job" 64)" \
+        "$(shown "$outcome" 200)" >> "$remote/log" 2> /dev/null
+    return 0
+}
+refuse() { outcome="refused: $*"; log_call; printf 'remote-gate: refused: %s\n' "$*" >&2; exit 2; }
+fail() { outcome="failed: $*"; log_call; printf 'remote-gate: %s\n' "$*" >&2; exit 1; }
+unlock() {
+    if [[ -n $locked ]]; then
+        local hpid hstart
+        hpid=$(value_of pid "$remote/lock/holder")
+        hstart=$(value_of pidstart "$remote/lock/holder")
+        if [[ $hpid == "$$" && ( -z $hstart || $hstart == "$mystart" ) ]]; then
+            rm -rf "$remote/lock"
+        elif [[ -z $hpid && $locked == creating ]]; then
+            rm -f "$remote/lock/holder.$$" 2> /dev/null
+            rmdir "$remote/lock" 2> /dev/null || true
+        fi
+        locked=""
+    fi
+    return 0
+}
+trap 'status=$?; unlock; [[ -n $outcome ]] || outcome="exit $status"; log_call' EXIT
+verb_names() { printf '%s\n' "$verb_table" | while read -r name _; do printf '%s ' "$name"; done; }
+
+# ===== Who runs it, and what it's asked.
+(( $(id -u) == 0 )) && refuse "the gate doesn't run as root"
+if [[ -n ${REMOTE_GATE_UID:-} ]]; then
+    [[ $REMOTE_GATE_UID =~ ^[0-9]{1,10}$ ]] || refuse "REMOTE_GATE_UID isn't a uid"
+    (( 10#$REMOTE_GATE_UID == 0 )) && refuse "the gate doesn't run as root (uid 0, REMOTE_GATE_UID)"
+fi
+[[ ${HOME:-} == /* && -d $HOME ]] || refuse "no home folder (HOME)"
+if [[ ${1:-} == verbs && $# == 1 ]]; then
+    verb=verbs
+    printf '%s\n' "$verb_table" | sed 's/  *|/ |/g; s/|  */| /g'
+    outcome=ok
+    exit 0
+fi
+case ${1:-} in
+    open) ;;
+    strict) refuse "strict mode isn't built yet (CONTRACT-remote-worker-strict.md): this gate serves open mode" ;;
+    *) refuse "the gate takes: open --by WHO VERB [ARGUMENTS], or verbs" ;;
+esac
+shift
+[[ ${1:-} == --by ]] || refuse "the gate takes: open --by WHO VERB [ARGUMENTS]"
+[[ ${2:-} =~ ^[A-Za-z0-9._/-]{1,120}$ ]] || refuse "--by names the asking node, project and task (letters, digits, . _ / -; 120 at most), not \"$(shown "${2:-}" 40)\""
+who=$2
+shift 2
+(( $# >= 1 )) || refuse "no verb: one of $(verb_names)"
+for word in "$@"; do
+    [[ $word =~ ^[A-Za-z0-9._-]{1,64}$ ]] || refuse "an argument that isn't one plain word: \"$(shown "$word" 40)\""
+done
+verb=$1
+words=$*
+cap=""
+while IFS= read -r line; do
+    name=${line%% | *} rest=${line#* | }
+    arguments=${rest%% | *} rest=${rest#* | }
+    stdin_cap=${rest%% | *} modes=${rest#* | }
+    name=${name%% *} arguments=$(printf '%s' "$arguments" | sed 's/^ *//; s/ *$//') stdin_cap=${stdin_cap// /}
+    [[ $1 == "$name" ]] || continue
+    [[ " $modes " == *" open "* ]] || refuse "$name isn't a verb of open mode"
+    if [[ $arguments == - ]]; then pattern="^$name$"; else pattern="^$name ${arguments//JOB/($job_re)}$"; fi
+    [[ $words =~ $pattern ]] || refuse "$name takes ${arguments/#-/no arguments}, not \"$(shown "$words" 80)\""
+    [[ $arguments == - ]] || job=${BASH_REMATCH[1]}
+    what=${BASH_REMATCH[2]:-}
+    cap=$stdin_cap
+    break
+done < <(printf '%s\n' "$verb_table")
+[[ -n $cap ]] || refuse "no verb \"$(shown "$1" 20)\": one of $(verb_names)"
+folder=$jobs/$job
+
+# ===== What the verbs share.
+# git, with no configuration but the repository's and no hooks.
+g() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null "$@"; }
+trim() { local v=$1; v=${v#"${v%%[! ]*}"}; printf '%s' "${v%"${v##*[! ]}"}"; }
+# A process's start: with its pid, what tells it from a later process given the same pid. Linux: /proc/PID/stat's 22nd
+# field, clock ticks since boot (ps's lstart is boot time plus that, and boot time moves when the clock is stepped, as
+# WSL's is after the host sleeps); elsewhere ps's lstart.
+started_at() {
+    local stat rest
+    if [[ -r /proc/$1/stat ]]; then
+        IFS= read -r stat 2> /dev/null < "/proc/$1/stat" || return 0
+        rest=${stat##*) }
+        set -- $rest
+        printf 'ticks %s' "${20:-}"
+    else
+        trim "$(ps -o lstart= -p "$1" 2> /dev/null)"
+    fi
+}
+# PID STARTED: the process is there and is the one that started then.
+alive() {
+    [[ $1 =~ ^[0-9]+$ ]] && (( 10#$1 > 1 )) || return 1
+    kill -0 "$1" 2> /dev/null || return 1
+    [[ $(started_at "$1") == "$2" ]]
+}
+# KEY FILE: the value of KEY= in FILE (key=value lines), "" when none.
+value_of() {
+    local line
+    [[ -f $2 && ! -L $2 ]] || return 0
+    {
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line == "$1="* ]] && { printf '%s' "${line#*=}"; return 0; }
+        done < "$2"
+    } 2> /dev/null
+    return 0
+}
+digits() { [[ $1 =~ ^[0-9]{1,15}$ ]] && printf '%s' "$1" || printf -- '-'; }
+# KEY DEFAULT LOW HIGH: the config's whole number, its default when it's missing or out of range.
+config() {
+    local v
+    v=$(value_of "$1" "$remote/config")
+    if [[ $v =~ ^[0-9]{1,6}$ ]] && (( 10#$v >= $3 && 10#$v <= $4 )); then echo $((10#$v)); else echo "$2"; fi
+}
+# The agent's path: the config's, else claude on PATH, else ~/.local/bin/claude (where its installer puts it).
+agent_path() {
+    local a
+    a=$(value_of agent "$remote/config")
+    [[ $a == /* ]] || a=$(command -v claude 2> /dev/null)
+    [[ $a == /* ]] || a=$HOME/.local/bin/claude
+    printf '%s' "$a"
+}
+# Whether the agent runs: `--version` answers 0 within 20 s.
+agent_runs() {
+    local a=$1 pid n=0
+    [[ -f $a && -x $a ]] || return 1
+    "$a" --version < /dev/null > /dev/null 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2> /dev/null; do
+        n=$((n + 1))
+        (( n > 200 )) && { kill -KILL "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; return 1; }
+        sleep 0.1
+    done
+    wait "$pid"
+}
+# FILE KEY=VALUE…: FILE's new content, whole or not at all (written beside it, then renamed).
+write_keys() {
+    local file=$1 tmp
+    shift
+    tmp=$file.$$
+    if printf '%s\n' "$@" > "$tmp" && mv -f "$tmp" "$file"; then
+        return 0
+    fi
+    rm -f "$tmp" 2> /dev/null
+    fail "can't write $file"
+}
+# Stdin with its control characters dropped (newlines kept): for what the job's processes wrote.
+clean() { tr -d '\000-\011\013-\037\177'; }
+# A job's state, from the closed set: queued, running, done, over_budget, stopped, failed, lost. Queued until it has
+# run; queued or running while its job script is the process it was; lost once that's gone with no end written. A word
+# outside the set reads as lost.
+job_state() {
+    local d=$jobs/$1 s pid start
+    [[ -d $d/ran ]] || { echo queued; return; }
+    s=$(value_of state "$d/state")
+    case $s in
+        done|over_budget|stopped|failed) echo "$s"; return ;;
+        running|queued) ;;
+        *) echo lost; return ;;
+    esac
+    pid=$(value_of pid "$d/state") start=$(value_of pidstart "$d/state")
+    if [[ -z $pid ]]; then pid=$(value_of pid "$d/launch") start=$(value_of pidstart "$d/launch"); fi
+    # Just run: the gate is between its "ran" and its launch file.
+    if [[ -z $pid ]]; then echo queued; return; fi
+    if alive "$pid" "$start"; then echo "$s"; return; fi
+    # Gone: it may have written its end and exited since the state was read; lost only if it still says it runs.
+    s=$(value_of state "$d/state")
+    case $s in
+        done|over_budget|stopped|failed) echo "$s" ;;
+        *) echo lost ;;
+    esac
+}
+is_live() { local s; s=$(job_state "$1"); [[ -d $jobs/$1/ran && ( $s == running || $s == queued ) ]]; }
+each_job() {
+    local d
+    [[ -d $jobs ]] || return 0
+    for d in "$jobs"/*; do
+        [[ -d $d && ${d##*/} =~ ^$job_re$ ]] && printf '%s\n' "${d##*/}"
+    done
+}
+disk_free_mb() {
+    local at=$remote line
+    while [[ ! -d $at ]]; do at=$(dirname "$at"); done
+    line=$(df -Pk "$at" 2> /dev/null | tail -n 1)
+    set -- $line
+    [[ ${4:-} =~ ^[0-9]+$ ]] && echo $(( $4 / 1024 )) || echo 0
+}
+lock_holder_alive() {
+    local hpid=$1 hstart=$2
+    [[ $hpid =~ ^[0-9]+$ ]] || return 1
+    if [[ -n $hstart ]]; then
+        alive "$hpid" "$hstart"
+    else
+        (( 10#$hpid > 1 )) && kill -0 "$hpid" 2> /dev/null
+    fi
+}
+reclaim_lock() {
+    perl -e '
+        use strict;
+        use warnings;
+        use Fcntl qw(:DEFAULT :flock O_NOFOLLOW O_NONBLOCK);
+        use File::Path qw(remove_tree);
+        use POSIX qw(EPERM);
+
+        my ($reclaim_file, $lock_dir) = @ARGV;
+        sysopen(my $fh, $reclaim_file, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
+        my @rf = stat($fh);
+        exit 1 unless @rf && -f _;
+        flock($fh, LOCK_EX | LOCK_NB) or exit 1;
+
+        sub read_holder {
+            my ($path) = @_;
+            sysopen(my $hf, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return ("", "");
+            my @hst = stat($hf);
+            if (!@hst || ! -f _) { close($hf); return ("", ""); }
+            my ($pid, $start) = ("", "");
+            while (my $line = <$hf>) {
+                chomp $line;
+                if ($pid eq "" && $line =~ /^pid=(.*)$/) { $pid = $1; }
+                elsif ($start eq "" && $line =~ /^pidstart=(.*)$/) { $start = $1; }
+            }
+            close($hf);
+            return ($pid, $start);
+        }
+
+        sub started_at {
+            my ($pid) = @_;
+            if ($^O eq "linux") {
+                open(my $sf, "<", "/proc/$pid/stat") or return "";
+                my $stat = <$sf>;
+                close($sf);
+                return "" unless defined $stat;
+                my $idx = rindex($stat, ") ");
+                return "" if $idx < 0;
+                my @fields = split(" ", substr($stat, $idx + 2));
+                return defined($fields[19]) ? "ticks $fields[19]" : "";
+            }
+            open(my $ps, "-|", "ps", "-o", "lstart=", "-p", $pid) or return "";
+            my $out = do { local $/; <$ps> };
+            close($ps);
+            return "" unless defined $out;
+            $out =~ s/^\s+//;
+            $out =~ s/\s+$//;
+            return $out;
+        }
+
+        sub holder_alive {
+            my ($pid, $start) = @_;
+            return 0 unless $pid =~ /^[0-9]+$/ && $pid > 1;
+            $! = 0;
+            return 0 unless kill(0, $pid) || $! == EPERM;
+            return 1 if $start eq "";
+            return started_at($pid) eq $start;
+        }
+
+        my @st1 = lstat($lock_dir);
+        exit 1 unless @st1 && -d _;
+        my $holder_path = "$lock_dir/holder";
+        my ($hpid, $hstart) = read_holder($holder_path);
+        my $stale = 0;
+        if ($hpid =~ /^[0-9]+$/) {
+            $stale = !holder_alive($hpid, $hstart);
+        } else {
+            $stale = (time() - $st1[9]) > 60;
+        }
+        exit 1 unless $stale;
+
+        my @st2 = lstat($lock_dir);
+        exit 1 unless @st2 && -d _ && $st2[0] == $st1[0] && $st2[1] == $st1[1];
+        my ($hpid2, $hstart2) = read_holder($holder_path);
+        if ($hpid =~ /^[0-9]+$/) {
+            exit 1 unless $hpid2 eq $hpid && $hstart2 eq $hstart;
+        } else {
+            exit 1 unless $hpid2 !~ /^[0-9]+$/ && (time() - $st2[9]) > 60;
+        }
+
+        remove_tree($lock_dir, { safe => 0, error => \my $err });
+        exit((! -l $lock_dir && ! -e $lock_dir) ? 0 : 1);
+    ' -- "$remote/.lock.reclaim" "$remote/lock" 2> /dev/null
+}
+# Only one at a time, for what removes a job or takes a lane: a folder made whole or not at all; stale reclaim
+# serialized with kernel flock(2) on a never-unlinked regular file (.lock.reclaim).
+lock() {
+    local n=0 holder holderstart
+    [[ -n $mystart ]] || mystart=$(started_at $$)
+    until mkdir "$remote/lock" 2> /dev/null; do
+        holder=$(value_of pid "$remote/lock/holder")
+        holderstart=$(value_of pidstart "$remote/lock/holder")
+        if { [[ $holder =~ ^[0-9]+$ ]] && ! lock_holder_alive "$holder" "$holderstart"; } \
+            || { [[ ! $holder =~ ^[0-9]+$ && -n $(find "$remote/lock" -maxdepth 0 -mmin +1 2> /dev/null) ]]; }; then
+            reclaim_lock && continue
+        fi
+        n=$((n + 1))
+        (( n <= 300 )) || fail "the gate's lock is held (by pid ${holder:-unknown}): try again"
+        sleep 0.1
+    done
+    locked=creating
+    write_keys "$remote/lock/holder" "pid=$$" "pidstart=$mystart"
+    locked=1
+}
+forget() {
+    local d=$jobs/$1 root
+    root=$(value_of root "$d/root")
+    [[ $root =~ ^[0-9a-f]{40}$ && -d $repos/$root.git ]] && g --git-dir="$repos/$root.git" update-ref -d "refs/jobs/$1" 2> /dev/null
+    chmod -R u+w "$d" 2> /dev/null
+    rm -rf "$d"
+}
+# Jobs older than 7 days that aren't running: forgotten, at the next call.
+sweep() {
+    local j created limit=$(( $(now) - 7 * 24 * 3600 ))
+    for j in $(each_job); do
+        created=$(value_of created "$jobs/$j/created")
+        [[ $created =~ ^[0-9]+$ ]] && (( created < limit )) || continue
+        is_live "$j" || forget "$j"
+    done
+}
+# JOBPID JOBSTART AGENT AGENTSTART MARK: TERM, then KILL after 10 s, to the job's process groups (the job script's, the
+# agent's) and, on Linux, to what /proc names as in the job's session or carrying its marker; 1 if some are left after
+# 15 s.
+end_processes() {
+    local jobpid=$1 jobstart=$2 agent=$3 agentstart=$4 mark=$5 groups=() n=0 signal=TERM left p session=""
+    # The job script's session and group only while it is the process that started then: a pid reused since is
+    # someone else's.
+    alive "$jobpid" "$jobstart" && { groups+=("$jobpid"); session=$jobpid; }
+    if [[ $agent =~ ^[0-9]+$ ]] && (( 10#$agent > 1 )) && { alive "$agent" "$agentstart" || alive "$jobpid" "$jobstart"; }; then
+        groups+=("$agent")
+    fi
+    while :; do
+        left=""
+        for p in ${groups[@]+"${groups[@]}"}; do
+            kill -0 -- "-$p" 2> /dev/null && { left=1; kill -"$signal" -- "-$p" 2> /dev/null; }
+        done
+        for p in $(marked "$session" "$mark"); do left=1; kill -"$signal" "$p" 2> /dev/null; done
+        [[ -z $left ]] && return 0
+        n=$((n + 1))
+        (( n == 100 )) && signal=KILL
+        (( n > 150 )) && return 1
+        sleep 0.1
+    done
+}
+# SID MARK: the pids /proc (Linux) names as in session SID or carrying VSW_JOB_MARK=MARK, but this one; none on the Mac.
+marked() {
+    local sid=$1 mark=$2 p stat rest
+    [[ -d /proc/self && $mark =~ ^[0-9a-f]{16,64}$ ]] || return 0
+    for p in /proc/[0-9]*; do
+        [[ ${p##*/} == "$$" ]] && continue
+        IFS= read -r stat 2> /dev/null < "$p/stat" || continue
+        rest=${stat##*) }
+        set -- $rest
+        if [[ $sid =~ ^[0-9]+$ && ${4:-} == "$sid" ]] || grep -qzx "VSW_JOB_MARK=$mark" "$p/environ" 2> /dev/null; then
+            printf '%s\n' "${p##*/}"
+        fi
+    done
+}
+# This gate's version: the two scripts' hash, so push-gate copies when either differs.
+gate_version() { cat "$self" "$here/remote-job" 2> /dev/null | git hash-object --stdin 2> /dev/null | cut -c 1-12; }
+
+# ===== The verbs, one function each.
+
+verb_free() {
+    local cores load1=0 load5=0 l1="" l5="" mem="" k v system running=0 j interop=none first=""
+    case $(uname -s) in Linux) system=linux ;; Darwin) system=macos ;; *) system=other ;; esac
+    cores=$(getconf _NPROCESSORS_ONLN 2> /dev/null)
+    [[ $cores =~ ^[0-9]+$ ]] || cores=0
+    if [[ -r /proc/loadavg ]]; then
+        read -r l1 l5 _ < /proc/loadavg
+    else
+        # The Mac: "{ 1.23 1.45 1.67 }".
+        set -- $(sysctl -n vm.loadavg 2> /dev/null); l1=${2:-} l5=${3:-}
+    fi
+    [[ $l1 =~ ^[0-9]+(\.[0-9]+)?$ ]] && load1=$l1
+    [[ $l5 =~ ^[0-9]+(\.[0-9]+)?$ ]] && load5=$l5
+    if [[ -r /proc/meminfo ]]; then
+        while read -r k v _; do [[ $k == MemAvailable: && $v =~ ^[0-9]+$ ]] && mem=$(( v / 1024 )); done < /proc/meminfo
+    else
+        # The Mac: free, inactive and speculative pages, at vm_stat's page size.
+        mem=$(vm_stat 2> /dev/null | awk '
+            /page size of/ { for (i = 1; i <= NF; i++) if ($i == "of") size = $(i + 1) }
+            /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); pages += $NF }
+            END { if (size > 0) printf "%d", pages * size / 1048576 }')
+    fi
+    [[ $mem =~ ^[0-9]+$ ]] || mem=0
+    for j in $(each_job); do [[ $(job_state "$j") == running ]] && running=$((running + 1)); done
+    if [[ -e /proc/sys/fs/binfmt_misc/WSLInterop ]]; then
+        IFS= read -r first 2> /dev/null < /proc/sys/fs/binfmt_misc/WSLInterop
+        [[ $first == disabled ]] && interop=off || interop=on
+    fi
+    printf '%s\n' "cores=$cores" "load1=$load1" "load5=$load5" "mem_avail_mb=$mem" "disk_free_mb=$(disk_free_mb)" \
+        "jobs_running=$running" "jobs_cap=$(config jobs_cap 2 1 64)" "heavy_slots=$(config heavy_slots 1 0 64)" \
+        "agent=$(agent_runs "$(agent_path)" && echo ready || echo missing)" "system=$system" "interop=$interop" "fence=n/a" \
+        "gate_version=$(gate_version)"
+}
+
+verb_have() {
+    local input lines shas repo
+    input=$(head -c $((cap + 1)))
+    (( ${#input} <= cap )) || refuse "have takes at most 2000 shas, one a line"
+    lines=$(printf '%s\n' "$input" | grep -c '')
+    (( lines <= 2000 )) || refuse "have takes at most 2000 shas, one a line"
+    shas=$(printf '%s\n' "$input" | grep -E '^[0-9a-f]{40}$' | sort -u)
+    [[ -n $shas && -d $repos ]] || return 0
+    for repo in "$repos"/*.git; do
+        [[ -d $repo ]] || continue
+        printf '%s\n' "$shas" | g --git-dir="$repo" cat-file --batch-check='%(objectname) %(objecttype)' 2> /dev/null
+    done | while read -r sha kind; do [[ $kind == commit && $sha =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$sha"; done | sort -u
+}
+
+verb_list() {
+    local j created age
+    for j in $(each_job); do
+        created=$(value_of created "$jobs/$j/created")
+        age=0
+        [[ $created =~ ^[0-9]+$ ]] && age=$(( $(now) - created ))
+        (( age < 0 )) && age=0
+        printf '%s %s %s\n' "$j" "$(job_state "$j")" "$age"
+    done
+}
+
+# The bundle, written beside its place and renamed: one head; a thin bundle verified against the cache that has its
+# prerequisites, a whole one unpacked into a new repository that becomes its root commit's cache (or goes into the one
+# that's there); fetched into refs/jobs/JOB with git's object checks.
+verb_put() {
+    local file size first heads head ref prerequisite="" repo="" root="" roots incoming="" line r limit
+    mkdir -p "$jobs" "$repos" "$remote/tmp" || fail "can't make $remote"
+    mkdir "$folder" 2> /dev/null || refuse "job $job is there already: a job takes one bundle (forget it first)"
+    put_refuse() { forget "$job"; [[ -n $incoming ]] && rm -rf "$incoming"; refuse "$@"; }
+    write_keys "$folder/created" "created=$(now)"
+    limit=$(( $(config bundle_max_mb 2048 1 2048) * 1048576 ))
+    (( limit < cap )) || limit=$cap
+    file=$folder/bundle.$$
+    head -c $((limit + 1)) > "$file" || put_refuse "the bundle didn't arrive whole"
+    size=$(trim "$(wc -c < "$file")")
+    (( size <= limit )) || put_refuse "the bundle is over the cap of $limit bytes (bundle_max_mb)"
+    (( size > 0 )) || put_refuse "no bundle on stdin"
+    IFS= read -r first < "$file"
+    [[ $first == "# v2 git bundle" || $first == "# v3 git bundle" ]] || put_refuse "not a git bundle"
+    heads=$(g bundle list-heads "$file" 2> /dev/null) || put_refuse "not a git bundle git can read"
+    (( $(printf '%s\n' "$heads" | grep -c '') == 1 )) || put_refuse "the bundle has more than one head: a job's bundle has one head"
+    [[ $heads =~ ^([0-9a-f]{40})\ (HEAD|refs/[A-Za-z0-9._/-]+)$ ]] || put_refuse "the bundle's head isn't one commit and its ref"
+    head=${BASH_REMATCH[1]} ref=${BASH_REMATCH[2]}
+    # The header's first prerequisite ("-SHA comment"), before its blank line.
+    while IFS= read -r line; do
+        [[ -z $line ]] && break
+        [[ $line =~ ^-([0-9a-f]{40}) ]] && { prerequisite=${BASH_REMATCH[1]}; break; }
+    done < "$file"
+    if [[ -n $prerequisite ]]; then
+        for r in "$repos"/*.git; do
+            [[ -d $r ]] && g --git-dir="$r" cat-file -e "$prerequisite^{commit}" 2> /dev/null && { repo=$r; break; }
+        done
+        [[ -n $repo ]] || put_refuse "the bundle needs commits this machine doesn't have (\`have\` says which it has)"
+        root=${repo##*/} root=${root%.git}
+        write_keys "$folder/root" "root=$root"
+    else
+        incoming=$remote/tmp/incoming-$$.git
+        g init -q --bare "$incoming" > /dev/null || put_refuse "can't make a repository for the bundle"
+        repo=$incoming
+    fi
+    g --git-dir="$repo" bundle verify -q "$file" > /dev/null 2>&1 || put_refuse "the bundle doesn't verify against this machine's repository"
+    g --git-dir="$repo" -c transfer.fsckObjects=true -c fetch.fsckObjects=true fetch -q --no-tags "$file" "+$ref:refs/jobs/$job" > /dev/null 2>&1 \
+        || put_refuse "the bundle's objects didn't pass git's checks"
+    roots=$(g --git-dir="$repo" rev-list --max-parents=0 "$head" 2> /dev/null | sort)
+    [[ $roots =~ ^[0-9a-f]{40} ]] || put_refuse "can't read the bundle's root commit"
+    if [[ -n $incoming ]]; then
+        root=${roots%%$'\n'*}
+        write_keys "$folder/root" "root=$root"
+        # Under the lock: two first puts of one project at once must not both find no cache (the second's mv would
+        # go inside the first's).
+        lock
+        if [[ -d $repos/$root.git ]]; then
+            g --git-dir="$repos/$root.git" -c transfer.fsckObjects=true -c fetch.fsckObjects=true fetch -q --no-tags "$file" "+$ref:refs/jobs/$job" \
+                > /dev/null 2>&1 || put_refuse "the bundle didn't go into its cache"
+            rm -rf "$incoming"
+        else
+            mv "$incoming" "$repos/$root.git" 2> /dev/null || put_refuse "can't keep the repository cache"
+        fi
+        unlock
+        incoming=""
+    elif [[ $'\n'$roots$'\n' != *$'\n'$root$'\n'* ]]; then
+        put_refuse "the bundle's history doesn't hold its cache's root commit"
+    fi
+    mv -f "$file" "$folder/bundle" || put_refuse "can't keep the bundle"
+    write_keys "$folder/head" "head=$head"
+    echo "remote-gate: put $job: $head"
+}
+
+verb_brief() {
+    local file size checked slug base tip budget model effort head repo
+    [[ -f $folder/bundle ]] || refuse "job $job has no bundle: put first"
+    [[ -d $folder/ran ]] && refuse "job $job already ran"
+    command -v jq > /dev/null || fail "no jq on this machine: the gate reads the brief with it"
+    mkdir "$folder/briefed" 2> /dev/null || refuse "job $job has a brief already"
+    file=$folder/brief.json.$$
+    brief_refuse() { rm -rf "$folder/briefed" "$file"; refuse "$@"; }
+    head -c $((cap + 1)) > "$file" || brief_refuse "the brief didn't arrive whole"
+    size=$(trim "$(wc -c < "$file")")
+    (( size <= cap )) || brief_refuse "the brief is over $cap bytes (64 KiB)"
+    # One strict reading: exactly the seven keys, each its type and shape. What passes comes out a line each.
+    checked=$(jq -r '
+        def str($k): (.[$k] | type) == "string";
+        def word($k; $re): str($k) and (.[$k] | test($re));
+        ["base", "brief", "budget_s", "effort", "model", "slug", "tip"] as $want
+        | if type != "object" then "refused: the brief is not a JSON object"
+          else
+            [ ((keys - $want) | if length > 0 then "keys it does not take: " + join(", ") else empty end),
+              (($want - keys) | if length > 0 then "keys it lacks: " + join(", ") else empty end),
+              (if word("slug"; "^[a-z0-9][a-z0-9-]{0,63}$") then empty else "slug is not a task slug" end),
+              (if word("base"; "^[0-9a-f]{40}$") then empty else "base is not a 40-hex sha" end),
+              (if word("tip"; "^[0-9a-f]{40}$") then empty else "tip is not a 40-hex sha" end),
+              (if (.budget_s | type) == "number" and (.budget_s | floor) == .budget_s and .budget_s >= 1 and .budget_s <= 604800
+               then empty else "budget_s is not a whole number of seconds from 1 to 604800" end),
+              (if word("model"; "^[A-Za-z0-9._-]{1,64}(\\[[0-9a-z]{1,8}\\])?$") then empty else "model is not a model name" end),
+              (if str("effort") and (.effort as $e | ["low", "medium", "high", "xhigh", "max"] | index([$e]) != null) then empty
+               else "effort is not one of low, medium, high, xhigh, max" end),
+              (if str("brief") then empty else "brief is not text" end)
+            ] as $problems
+            | if ($problems | length) > 0 then "refused: " + ($problems | join("; "))
+              else "ok", .slug, .base, .tip, (.budget_s | tostring), .model, .effort end
+          end' "$file" 2> /dev/null) || brief_refuse "the brief is not JSON"
+    [[ $checked == ok$'\n'* ]] || brief_refuse "the brief: $(printf '%s' "${checked#refused: }" | head -n 1 | clean | cut -c 1-400)"
+    set -f; set -- $checked; set +f
+    (( $# == 7 )) || brief_refuse "the brief's fields didn't read back"
+    slug=$2 base=$3 tip=$4 budget=$5 model=$6 effort=$7
+    head=$(value_of head "$folder/head")
+    repo=$repos/$(value_of root "$folder/root").git
+    [[ $tip == "$head" ]] || brief_refuse "the brief's tip $tip isn't the bundle's head $head"
+    g --git-dir="$repo" cat-file -e "$base^{commit}" 2> /dev/null || brief_refuse "the brief's base $base isn't a commit here"
+    g --git-dir="$repo" merge-base --is-ancestor "$base" "$tip" 2> /dev/null || brief_refuse "the brief's base $base isn't an ancestor of its tip"
+    brief_fail() { rm -rf "$folder/briefed" "$file" "$folder/brief.txt" "$folder/brief.txt.$$"; fail "$@"; }
+    jq -j '.brief' "$file" > "$folder/brief.txt.$$" && mv -f "$folder/brief.txt.$$" "$folder/brief.txt" || brief_fail "can't keep the brief's text"
+    mv -f "$file" "$folder/brief.json" || brief_fail "can't keep the brief"
+    write_keys "$folder/brief.env" "slug=$slug" "base=$base" "tip=$tip" "budget_s=$budget" "model=$model" "effort=$effort"
+    echo "remote-gate: brief $job: taken ($slug, $budget s, $model, $effort)"
+}
+
+# Closes every descriptor above 2 this process holds (bash's own script descriptor, 255, aside): read from /proc where it
+# is (Linux), else 3 to 254, which is all a shell gives out.
+close_inherited() {
+    local fd path
+    if [[ -d /proc/self/fd ]]; then
+        for path in /proc/self/fd/*; do
+            fd=${path##*/}
+            [[ $fd =~ ^[0-9]+$ ]] && (( fd > 2 && fd != 255 )) && eval "exec $fd>&-" 2> /dev/null
+        done
+    else
+        for (( fd = 3; fd < 255; fd++ )); do eval "exec $fd>&-" 2> /dev/null; done
+    fi
+    return 0
+}
+
+# Starts remote-job detached (a session of its own: setsid, or perl's on the Mac, which has no setsid), no descriptor of
+# the gate's, so ssh's channel closes as the gate ends. The job waits as queued for a free lane.
+verb_run() {
+    local mark pid
+    [[ -f $folder/bundle ]] || refuse "job $job has no bundle: put first"
+    [[ -f $folder/brief.env && -f $folder/brief.txt ]] || refuse "job $job has no brief: brief first"
+    [[ -f $here/remote-job ]] || fail "no remote-job beside the gate ($here)"
+    mkdir "$folder/ran" 2> /dev/null || refuse "job $job already ran"
+    mark=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    [[ $mark =~ ^[0-9a-f]{32}$ ]] || { rmdir "$folder/ran"; fail "can't make the job's marker"; }
+    write_keys "$folder/state" "state=queued" "started=$(now)" "mark=$mark"
+    : > "$folder/progress.log"
+    # Every descriptor the caller handed down beyond stdin, stdout and stderr is closed first (`close_inherited`): the job
+    # outlives this call by hours, and one it held (ssh's, a test's) would keep the caller's channel or its wait on this
+    # process open as long as the job runs.
+    if command -v setsid > /dev/null; then
+        ( close_inherited; exec setsid /bin/bash "$here/remote-job" "$job" "$mark" ) < /dev/null >> "$folder/job.log" 2>&1 &
+    else
+        ( close_inherited; exec perl -MPOSIX -e 'defined(POSIX::setsid()) or die "setsid: $!\n"; exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- \
+            /bin/bash "$here/remote-job" "$job" "$mark" ) < /dev/null >> "$folder/job.log" 2>&1 &
+    fi
+    pid=$!
+    write_keys "$folder/launch" "pid=$pid" "pidstart=$(started_at "$pid")"
+    echo "remote-gate: run $job: started (pid $pid)"
+}
+
+verb_status() {
+    local s started ended elapsed=0
+    [[ -d $folder ]] || refuse "no job $job"
+    s=$(job_state "$job")
+    started=$(digits "$(value_of started "$folder/state")")
+    ended=$(digits "$(value_of ended "$folder/state")")
+    if [[ $started != - ]]; then
+        if [[ $ended != - ]]; then elapsed=$(( ended - started )); else elapsed=$(( $(now) - started )); fi
+        (( elapsed < 0 )) && elapsed=0
+    fi
+    printf '%s\n' "state=$s" "started=$started" "elapsed_s=$elapsed" "exit=$(digits "$(value_of exit "$folder/state")")" \
+        "lane=$(digits "$(value_of lane "$folder/state")")"
+    if [[ -f $folder/progress.log && ! -L $folder/progress.log ]]; then
+        tail -c 65536 "$folder/progress.log" | tail -n 20 | clean | cut -b 1-300 | sed 's/^/log=/'
+    fi
+}
+
+verb_get() {
+    [[ -d $folder ]] || refuse "no job $job"
+    case $what in
+        bundle)
+            [[ -f $folder/result.bundle && ! -L $folder/result.bundle ]] || refuse "job $job has no result bundle ($(job_state "$job"))"
+            cat "$folder/result.bundle" ;;
+        report)
+            [[ -f $folder/report.json && ! -L $folder/report.json ]] || refuse "job $job has no report ($(job_state "$job"))"
+            head -c 65536 "$folder/report.json" ;;
+        log)
+            [[ -f $folder/progress.log && ! -L $folder/progress.log ]] || refuse "job $job has no log"
+            tail -c 1048576 "$folder/progress.log" | tail -n 200 | clean ;;
+    esac
+}
+
+verb_stop() {
+    local s jobpid jobstart mark
+    [[ -d $folder ]] || refuse "no job $job"
+    [[ -d $folder/ran ]] || refuse "job $job hasn't run"
+    s=$(job_state "$job")
+    case $s in done|over_budget|stopped|failed) echo "remote-gate: stop $job: it had ended ($s)"; return 0 ;; esac
+    # Marked first: the job writes no state after it (the gate writes `stopped`).
+    mkdir -p "$folder/stopping"
+    jobpid=$(value_of pid "$folder/state") jobstart=$(value_of pidstart "$folder/state")
+    if [[ -z $jobpid ]]; then jobpid=$(value_of pid "$folder/launch") jobstart=$(value_of pidstart "$folder/launch"); fi
+    mark=$(value_of mark "$folder/state")
+    end_processes "$jobpid" "$jobstart" "$(value_of agent "$folder/state")" "$(value_of agentstart "$folder/state")" "$mark" \
+        || fail "stop $job: some of its processes didn't end"
+    write_keys "$folder/state" "state=stopped" "started=$(digits "$(value_of started "$folder/state")")" "ended=$(now)" "exit=-" \
+        "mark=$mark" "lane=$(digits "$(value_of lane "$folder/state")")"
+    echo "remote-gate: stop $job: stopped"
+}
+
+verb_forget() {
+    [[ -d $folder ]] || refuse "no job $job"
+    lock
+    is_live "$job" && refuse "job $job is $(job_state "$job"): stop it first"
+    forget "$job"
+    unlock
+    echo "remote-gate: forgot $job"
+}
+
+# ===== The call: old jobs swept, its verb run, its outcome logged.
+declare -F "verb_$verb" > /dev/null || fail "the verb table names $verb, and the gate has no verb_$verb"
+if [[ -d $jobs ]]; then
+    lock; sweep; unlock
+fi
+"verb_$verb"
+outcome=ok
+exit 0

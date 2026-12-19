@@ -1,0 +1,134 @@
+{
+ "description": {
+  "canonical": "{\"expires\":1000,\"items\":[{\"agentText\":[],\"card\":\"switch the node to build abc\",\"content\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"kind\":\"files\",\"sha256\":\"dc1aaf419eba9c9de9412ba0f548053a8db2273344131ac902975c62760038f5\"},\"context\":\"\",\"kind\":\"build.switch\",\"loosens\":[\"Installs or switches the node's own code.\"],\"params\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"phrase\":\"switch the build\"}],\"machine\":\"Mac\",\"node\":\"local\",\"nonce\":\"n1\",\"project\":\"/p\",\"summarised\":false}",
+  "description": {
+   "expires": 1000,
+   "items": [
+    {
+     "agentText": [],
+     "card": "switch the node to build abc",
+     "content": {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "kind": "files",
+      "sha256": "dc1aaf419eba9c9de9412ba0f548053a8db2273344131ac902975c62760038f5"
+     },
+     "context": "",
+     "kind": "build.switch",
+     "loosens": [
+      "Installs or switches the node's own code."
+     ],
+     "params": "0000000000000000000000000000000000000000000000000000000000000000",
+     "phrase": "switch the build"
+    }
+   ],
+   "machine": "Mac",
+   "node": "local",
+   "nonce": "n1",
+   "project": "/p",
+   "summarised": false
+  },
+  "digest": "870cabbc50175d2ed54d0cb84d5bb57a46968e79e68503e4e93612ebfcdb2381",
+  "message": "vibeswitcher-approval-v1\n{\"expires\":1000,\"items\":[{\"agentText\":[],\"card\":\"switch the node to build abc\",\"content\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"kind\":\"files\",\"sha256\":\"dc1aaf419eba9c9de9412ba0f548053a8db2273344131ac902975c62760038f5\"},\"context\":\"\",\"kind\":\"build.switch\",\"loosens\":[\"Installs or switches the node's own code.\"],\"params\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"phrase\":\"switch the build\"}],\"machine\":\"Mac\",\"node\":\"local\",\"nonce\":\"n1\",\"project\":\"/p\",\"summarised\":false}"
+ },
+ "files": [
+  {
+   "digest": "dc1aaf419eba9c9de9412ba0f548053a8db2273344131ac902975c62760038f5",
+   "entries": {
+    "Resources/Z": "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06",
+    "Resources/a b": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+    "Resources/é": "3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+    "bin/vibeswitcher-host": "4740ae6347b0172c01254ff55bae5aff5199f4446e7f6d643d40185b3f475145",
+    "build-info": "06271baf49532c879aa3c58b48671884bcc858f09197412d682750496c33e1e1"
+   }
+  },
+  {
+   "digest": "010ae2d60d398caff862c4ccad44a4e49089c5a549668b591651fc45dc0f78aa",
+   "entries": {}
+  }
+ ],
+ "range": [
+  {
+   "base": "9999999999999999999999999999999999999999",
+   "commits": [
+    {
+     "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "tree": "57547b778fd2be48b71473a0211e8738d0bc5ee6ad481c0d930bf68ef77390b9"
+    },
+    {
+     "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "tree": "c92e6ed1ccac183ee79df1aab980f510e7856588a5c3d05f542a2745d1f3b858"
+    }
+   ],
+   "digest": "9e8cdb2827449c2a3d6f7607e833fe027187910d771c079de6e4e3fc2e05079d"
+  },
+  {
+   "base": null,
+   "commits": [
+    {
+     "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "tree": "57547b778fd2be48b71473a0211e8738d0bc5ee6ad481c0d930bf68ef77390b9"
+    },
+    {
+     "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "tree": "c92e6ed1ccac183ee79df1aab980f510e7856588a5c3d05f542a2745d1f3b858"
+    }
+   ],
+   "digest": "842eb6a3a43160a10e2e53d1b4793783382a4a708c904f9522e34341a4236ef7"
+  }
+ ],
+ "shortExamples": [
+  {
+   "sha256": "dc1aaf419eba9c9de9412ba0f548053a8db2273344131ac902975c62760038f5",
+   "short": "dc1aaf41…760038f5"
+  }
+ ],
+ "tree": [
+  {
+   "blobs": {
+    "1111111111111111111111111111111111111111": "68656c6c6f0a",
+    "2222222222222222222222222222222222222222": "",
+    "3333333333333333333333333333333333333333": "00fffe0a",
+    "4444444444444444444444444444444444444444": "746172676574"
+   },
+   "digest": "57547b778fd2be48b71473a0211e8738d0bc5ee6ad481c0d930bf68ef77390b9",
+   "entries": [
+    {
+     "mode": "100644",
+     "object": "1111111111111111111111111111111111111111",
+     "pathHex": "7372632f6d61696e2e7377696674",
+     "type": "blob"
+    },
+    {
+     "mode": "100755",
+     "object": "2222222222222222222222222222222222222222",
+     "pathHex": "736372697074732f72756e2e7368",
+     "type": "blob"
+    },
+    {
+     "mode": "100644",
+     "object": "3333333333333333333333333333333333333333",
+     "pathHex": "6120622fc3a92e62696e",
+     "type": "blob"
+    },
+    {
+     "mode": "120000",
+     "object": "4444444444444444444444444444444444444444",
+     "pathHex": "6c696e6b",
+     "type": "blob"
+    },
+    {
+     "mode": "160000",
+     "object": "5555555555555555555555555555555555555555",
+     "pathHex": "76656e646f722f737562",
+     "type": "commit"
+    },
+    {
+     "mode": "100644",
+     "object": "1111111111111111111111111111111111111111",
+     "pathHex": "ff00fe",
+     "type": "blob"
+    }
+   ]
+  }
+ ]
+}

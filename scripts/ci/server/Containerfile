@@ -1,0 +1,46 @@
+# scripts/ci/server/Containerfile: the image the server check (docs/process/v2-server-ci.md) runs the Linux suites in,
+# built by scripts/ci/server/vsci-run.sh as the account vsci with rootless Podman, tagged by this file's hash. What the
+# GitHub image gives `v2 linux`, where the suites look for it:
+#   - the build's libraries, git, jq, python3;
+#   - Node at /usr/local/bin/node, Node.js's own build (GitHub's image has v22.23.5 there, in
+#     scripts/ci/checked-versions.txt's range), and none at /usr/bin/node: TestScriptWebTests'
+#     withoutNodeTheRunFailsNamingIt needs a PATH of /usr/bin:/bin without node, and NodeSource's package put it in
+#     /usr/bin (172e418b);
+#   - Google Chrome for the page checks;
+#   - OpenBSD's netcat (`nc -U`: host-access.test.mjs's server script and VibeHostTests' stand-in app; without it
+#     150135a0's platform failed host-access at line 188).
+# No Swift: the server's /opt/swift-<version> is mounted read-only at run time, the toolchain the node's installer
+# builds with, checked against .swift-version before any test.
+# The account the tests run as, as GitHub's runner runs them as `runner`: an ordinary user with a home of its own in
+# the user database (getpwuid's: the node's server and HostRole read it), with vsci's uid and gid (the build arguments
+# vsci-run.sh passes), which --userns=keep-id maps onto vsci outside: the checkout and the cache volume are its own.
+# /cache and /home/vsci/ci (where the checkout is mounted, at its path on the server) are made here, the account's.
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+ARG NODE_VERSION=22.23.5
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg git jq python3 make binutils procps psmisc netcat-openbsd \
+      libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev libstdc++-13-dev libgcc-13-dev libc6-dev libncurses-dev \
+      libedit2 libpython3.12 tzdata unzip zip xz-utils \
+ && install -d -m 0755 /etc/apt/keyrings \
+ && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /etc/apt/keyrings/google.gpg \
+ && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google.gpg] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends google-chrome-stable \
+ && rm -rf /var/lib/apt/lists/* \
+ && cd /tmp \
+ && curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" \
+ && curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" \
+ && grep " node-v$NODE_VERSION-linux-x64.tar.xz\$" SHASUMS256.txt | sha256sum -c - \
+ && tar -xJf "node-v$NODE_VERSION-linux-x64.tar.xz" -C /usr/local --strip-components=1 --no-same-owner \
+ && rm -f "node-v$NODE_VERSION-linux-x64.tar.xz" SHASUMS256.txt \
+ && test -x /usr/local/bin/node && test ! -e /usr/bin/node
+ARG CI_UID
+ARG CI_GID
+RUN test -n "$CI_UID" && test "$CI_UID" != 0 && test -n "$CI_GID" \
+ && if getent passwd "$CI_UID" > /dev/null; then userdel --remove "$(getent passwd "$CI_UID" | cut -d: -f1)"; fi \
+ && if getent group "$CI_GID" > /dev/null; then groupdel "$(getent group "$CI_GID" | cut -d: -f1)"; fi \
+ && groupadd --gid "$CI_GID" vsci \
+ && useradd --uid "$CI_UID" --gid "$CI_GID" --create-home --home-dir /home/vsci --shell /bin/bash vsci \
+ && install -d -m 0700 -o vsci -g vsci /cache \
+ && install -d -m 0755 -o vsci -g vsci /home/vsci/ci

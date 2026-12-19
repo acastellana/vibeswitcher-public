@@ -1,0 +1,217 @@
+name: v2 macos
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v2-macos-${{ github.ref == 'refs/heads/v2' && github.run_id || github.ref }}
+  cancel-in-progress: true
+# One job a test target: the whole suite takes over an hour on the runner's 4 cores. Each builds what it tests
+# (scripts/test.sh builds everything first), so a build failure fails all three.
+env:
+  # The compiler driver compares a file's bytes, not only its time, before it recompiles it: a checkout gives every file
+  # a new time, and a build restored from the cache (scripts/ci/build-cache.sh) is then rebuilt only where bytes changed.
+  VS_SWIFT_EXTRA_OPTIONS: -Xswiftc -enable-incremental-file-hashing
+jobs:
+  platform:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+          python3 --version
+          sw_vers
+          sysctl -n hw.ncpu
+          csrutil status || true
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key macos >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/ci/macos-tests.sh VibePlatformTests 2>&1 | tee test.log
+        env:
+          # Short: a test that hangs is named by the stop, not lost in the job's own timeout.
+          VIBESWITCHER_HEAVY_TIMEOUT: 35m
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-test-log-platform
+          # With the crash reports scripts/ci/watchdog.sh copied, when it stopped a hung testing helper.
+          path: |
+            test.log
+            .build/crash-reports/
+          retention-days: 14
+  core:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    strategy:
+      # Every shard runs to its end, so a failure in one doesn't hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+          python3 --version
+          sw_vers
+          sysctl -n hw.ncpu
+          csrutil status || true
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key macos >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/ci/core-shard.sh macos "$SHARD" 4 2>&1 | tee test.log
+      - name: Whether to keep the build
+        id: cache-keep
+        if: success() || failure()
+        run: bash scripts/ci/build-cache.sh keep >> "$GITHUB_OUTPUT"
+      - name: Keep the build
+        # Shard 1 of core alone keeps it, for the branch's next runs, whether or not its tests passed.
+        if: (success() || failure()) && steps.cache-keep.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-test-log-core-${{ matrix.shard }}
+          # With the crash reports scripts/ci/watchdog.sh copied, when it stopped a hung testing helper.
+          path: |
+            test.log
+            .build/crash-reports/
+          retention-days: 14
+  host:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+          python3 --version
+          sw_vers
+          sysctl -n hw.ncpu
+          csrutil status || true
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key macos >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/ci/macos-tests.sh VibeHostTests 2>&1 | tee test.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-test-log-host
+          # With the crash reports scripts/ci/watchdog.sh copied, when it stopped a hung testing helper.
+          path: |
+            test.log
+            .build/crash-reports/
+          retention-days: 14
+  # The Mac app's own tests (V1's window, composer, relaunch). They still run on every push and are read, but they no
+  # longer decide the run: the user's decision of 2026-11-25, after two different app tests (ComposerDeliveryTests,
+  # LeadRelaunchTests) failed in two attempts on a head that changed no app code and held a V2 build back. What V2 and
+  # the shared code rest on (platform, core, host, and `v2 linux`) still must pass for a build to be installed.
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+          python3 --version
+          sw_vers
+          sysctl -n hw.ncpu
+          csrutil status || true
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key macos >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/ci/macos-tests.sh VibeSwitcherTests 2>&1 | tee test.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-test-log-app
+          # With the crash reports scripts/ci/watchdog.sh copied, when it stopped a hung testing helper.
+          path: |
+            test.log
+            .build/crash-reports/
+          retention-days: 14

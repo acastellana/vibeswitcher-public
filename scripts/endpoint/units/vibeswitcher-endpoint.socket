@@ -1,0 +1,16 @@
+# VibeSwitcher's endpoint: its reserved backend (the two-nodes design, "Linuxhost's end"). PID 1 binds the privileged
+# 127.0.0.1:847 and holds it while the service is stopped or restarts; no IPv6 address, never `localhost`.
+# Rendered by vibeswitcher-endpoint-update from the verified commit.
+[Unit]
+Description=VibeSwitcher: hold 127.0.0.1:847 for the endpoint
+# Bound before Tailscale can forward to it at boot.
+Before=tailscaled.service
+
+[Socket]
+ListenStream=127.0.0.1:847
+Accept=no
+# No limit on how often a connection starts the service: a limit hit would stop this unit and free the port.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,46 @@
+#!/bin/bash
+# scripts/remote/push-gate HOST: puts the remote gate on HOST (docs/process/v2-remote-workers.md), run on the Mac. Asks
+# HOST's gate for `free`; when its gate_version differs from this checkout's (or there is no gate there yet), copies
+# remote-job and remote-gate into ~/.vibeswitcher/remote/bin/ over ssh, each written beside its place and renamed. When
+# HOST's ~/.vibeswitcher/remote/config names no agent, finds claude once with HOST's login shell (ssh's own PATH lacks
+# ~/.local/bin, where claude's installer puts it) and writes its path there. Then prints HOST's gate_version and
+# whether its agent runs. HOST: what ssh takes (a name from ~/.ssh/config, user@host). SSH=PROGRAM names another ssh
+# (this script's tests; scripts/ci/server-check.sh's precedent).
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+host=${1:-}
+[[ $# == 1 && $host =~ ^[A-Za-z0-9._@-]{1,100}$ && $host != -* ]] || { echo "push-gate: usage: push-gate HOST (a host ssh takes, not ${host:-nothing})" >&2; exit 2; }
+ssh=${SSH:-ssh}
+options=(-o BatchMode=yes)
+bin='~/.vibeswitcher/remote/bin'
+gate="$bin/remote-gate open --by push-gate"
+
+# HOST's `free`, KEY: its value.
+free_value() { printf '%s\n' "$free" | sed -n "s/^$1=//p" | head -n 1; }
+mine=$(cat "$here/remote-gate" "$here/remote-job" | git hash-object --stdin | cut -c 1-12)
+[[ $mine =~ ^[0-9a-f]{12}$ ]] || { echo "push-gate: can't read this checkout's gate ($here)" >&2; exit 1; }
+free=$("$ssh" "${options[@]}" "$host" "$gate free" < /dev/null 2> /dev/null)
+theirs=$(free_value gate_version)
+if [[ $theirs == "$mine" ]]; then
+    said="already there"
+else
+    for name in remote-job remote-gate; do
+        "$ssh" "${options[@]}" "$host" "mkdir -p $bin && cat > $bin/$name.new && chmod 755 $bin/$name.new && mv -f $bin/$name.new $bin/$name" \
+            < "$here/$name" || { echo "push-gate: $name didn't reach $host" >&2; exit 1; }
+    done
+    said="copied (it had ${theirs:-none})"
+fi
+# The agent's path, once.
+if ! "$ssh" "${options[@]}" "$host" 'grep -qs "^agent=/" ~/.vibeswitcher/remote/config' < /dev/null; then
+    agent=$("$ssh" "${options[@]}" "$host" '"${SHELL:-/bin/bash}" -lc "command -v claude"' < /dev/null 2> /dev/null | tail -n 1)
+    if [[ $agent =~ ^/[A-Za-z0-9._/+-]{1,200}$ ]]; then
+        "$ssh" "${options[@]}" "$host" "mkdir -p ~/.vibeswitcher/remote && { [[ ! -s ~/.vibeswitcher/remote/config || -z \$(tail -c 1 ~/.vibeswitcher/remote/config) ]] || echo; printf 'agent=%s\n' '$agent'; } >> ~/.vibeswitcher/remote/config" < /dev/null \
+            || { echo "push-gate: can't write the agent's path on $host" >&2; exit 1; }
+    else
+        echo "push-gate: $host's login shell finds no claude: its gate says agent=missing until its config names one" >&2
+    fi
+fi
+free=$("$ssh" "${options[@]}" "$host" "$gate free" < /dev/null 2> /dev/null)
+theirs=$(free_value gate_version)
+[[ $theirs == "$mine" ]] || { echo "push-gate: $host's gate says gate_version=${theirs:-nothing}, not $mine" >&2; exit 1; }
+echo "push-gate: $host: gate_version=$theirs, $said, agent=$(free_value agent)"

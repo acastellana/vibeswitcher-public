@@ -1,0 +1,511 @@
+#!/usr/bin/python3 -IS
+"""vibeswitcher-endpoint-guard: the root guard of linuxhost's reserved backend (the two-nodes design, "A backend the
+user's account can't take"; docs/superpowers/specs/2026-12-01-v2-two-nodes.md). Run by root every 30 s
+(vibeswitcher-endpoint-guard.timer), as `/usr/bin/python3 -I -S /usr/local/libexec/vibeswitcher-endpoint-guard`.
+Installed only from the bytes the setup line staged and the user compared with the Mac's `nodes helper-digest`.
+
+Tailscale's Serve forwards the endpoint's https origin to 127.0.0.1:847, a privileged port PID 1 holds for the
+endpoint's socket unit. That keeps the user's account off the backend only while three things hold, so each pass
+probes them:
+
+  socket-unit   /proc/net/tcp has a uid-0 LISTEN row on 127.0.0.1:847 and no other account listens on port 847;
+  sysctl        net.ipv4.ip_unprivileged_port_start is above 847;
+  rootlesskit   no `rootlesskit` on the system carries a bind capability (`getcap`).
+
+It fails closed: a probe that can't be read, answers anything unexpected or doesn't answer within the deadline (5 s)
+counts as unhealthy. Unhealthy, it withdraws every Serve mapping to the backend (`tailscale serve
+--tls-terminated-tcp=<port> off`), verifies the withdrawal by reading `serve status --json` back (a mapping still there,
+or a status that can't be read, is "unverified": custody in doubt, tried again at the next pass), and appends the
+causes and each withdrawal, verified or not, to the root-owned record /etc/vibeswitcher/serve-history
+(vibeswitcher-endpoint-update's header has its grammar), saying the same on stderr (the journal). It never publishes
+anything: only the setup line or the updater does, and they read that record.
+
+Its input is its arguments only: none for a pass; `--check` only probes, prints the causes, records and withdraws
+nothing (the updater asks it before it publishes). A withdrawal the record shows unverified is tried again at every
+pass, healthy too, until it verifies. Status: 0 healthy, nothing in doubt; 1 unhealthy, nothing left published (every
+withdrawal verified); 2 a withdrawal that didn't verify, what is served unreadable with nothing on record to take off,
+another entry naming the backend, or the record couldn't be written; 64 usage.
+"""
+import errno
+import fnmatch
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+CONFIG = {
+    # The uid every root check expects (a test: its own).
+    "root_uid": 0,
+    "backend_address": "127.0.0.1",
+    "backend_port": 847,
+    "proc_net_tcp": "/proc/net/tcp",
+    "port_start": "/proc/sys/net/ipv4/ip_unprivileged_port_start",
+    # Where a rootlesskit is looked for (glob patterns of folders): the system's, and each account's own.
+    "rootlesskit_folders": ["/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/usr/libexec", "/usr/libexec/docker",
+                            "/usr/local/libexec", "/opt/*/bin", "/home/*/bin", "/home/*/.local/bin", "/root/bin"],
+    "getcap": "/usr/sbin/getcap",
+    "tailscale": "/usr/bin/tailscale",
+    "history": "/etc/vibeswitcher/serve-history",
+    # Seconds each probe, the withdrawal and its readback have.
+    "deadline": 5.0,
+    "environment": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"},
+}
+
+
+class Unknown(Exception):
+    """A probe's answer couldn't be read, or wasn't one this build knows: unhealthy."""
+
+
+class Deadline(Exception):
+    pass
+
+
+def bounded(work):
+    """`work()` within the deadline (file reads too: SIGALRM), else Deadline."""
+    def late(_signal, _frame):
+        raise Deadline()
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, CONFIG["deadline"])
+    try:
+        return work()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def run(arguments):
+    """A program's (status, stdout) within the deadline, in a session of its own so a late one is killed whole."""
+    try:
+        child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=CONFIG["environment"], start_new_session=True, close_fds=True)
+    except OSError as error:
+        raise Unknown("%s can't be run (%s)" % (arguments[0], error.strerror))
+    try:
+        out, _ = child.communicate(timeout=CONFIG["deadline"])
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        child.kill()
+        child.wait()
+        raise Deadline()
+    return child.returncode, out.decode("utf-8", "replace")
+
+
+def read_text(path, limit=1 << 20):
+    def work():
+        with open(path, "rb") as handle:
+            return handle.read(limit).decode("ascii", "replace")
+    try:
+        return bounded(work)
+    except OSError as error:
+        raise Unknown("%s can't be read (%s)" % (path, error.strerror))
+
+
+def listen_rows(text):
+    """The LISTEN rows of a /proc/net/tcp text as (address, port, uid); Unknown for a table this build can't read."""
+    lines = text.split("\n")
+    if not lines or not lines[0].split()[:2] == ["sl", "local_address"]:
+        raise Unknown("/proc/net/tcp doesn't start with the header this build knows")
+    rows = []
+    for line in lines[1:]:
+        words = line.split()
+        if not words:
+            continue
+        if len(words) < 10 or not words[0].endswith(":"):
+            raise Unknown("/proc/net/tcp holds a row this build can't read")
+        if words[3] != "0A":
+            continue
+        local = words[1].split(":")
+        if len(local) != 2 or len(local[0]) != 8:
+            raise Unknown("/proc/net/tcp holds a row this build can't read")
+        try:
+            word, port, uid = int(local[0], 16), int(local[1], 16), int(words[7])
+        except ValueError:
+            raise Unknown("/proc/net/tcp holds a row this build can't read")
+        # The kernel prints the address's 32-bit word as this (little-endian) machine stores it.
+        address = ".".join(str(word >> shift & 0xFF) for shift in (0, 8, 16, 24))
+        rows.append((address, port, uid))
+    return rows
+
+
+def probe_socket_unit():
+    address, port = CONFIG["backend_address"], CONFIG["backend_port"]
+    rows = [row for row in listen_rows(read_text(CONFIG["proc_net_tcp"])) if row[1] == port and row[0] in (address, "0.0.0.0")]
+    others = [row for row in rows if row[2] != 0 or row[0] != address]
+    if others:
+        return "uid %d listens on %s:%d, not the socket unit alone" % (others[0][2], others[0][0], port)
+    if not rows:
+        return "no uid-0 LISTEN row on %s:%d (the socket unit isn't listening)" % (address, port)
+    return None
+
+
+def probe_sysctl():
+    text = read_text(CONFIG["port_start"], 64).strip()
+    if not re.fullmatch(r"[0-9]{1,6}", text):
+        raise Unknown("ip_unprivileged_port_start isn't a number")
+    if int(text) <= CONFIG["backend_port"]:
+        return "ip_unprivileged_port_start is %s, so an account could bind port %d" % (text, CONFIG["backend_port"])
+    return None
+
+
+def safe_name(name):
+    return not any(ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in name)
+
+
+def expand_folders(pattern):
+    """Directories matching `pattern`, following symlinks only in root's static prefix and never at or after a wildcard."""
+    parts = [part for part in pattern.split("/") if part]
+    if not pattern.startswith("/") or not parts:
+        return []
+    wild = next((i for i, part in enumerate(parts) if any(ch in part for ch in "*?[")), None)
+    if wild is None:
+        try:
+            return [pattern] if stat.S_ISDIR(os.stat(pattern).st_mode) else []
+        except OSError:
+            return []
+    prefix = "/" + "/".join(parts[:wild])
+    try:
+        if not stat.S_ISDIR(os.stat(prefix).st_mode):
+            return []
+    except OSError:
+        return []
+    current = [prefix]
+    for segment in parts[wild:]:
+        nxt = []
+        is_wild = any(ch in segment for ch in "*?[")
+        for base in current:
+            if is_wild:
+                try:
+                    with os.scandir(base) as entries:
+                        for entry in entries:
+                            if entry.name.startswith(".") and not segment.startswith("."):
+                                continue
+                            if not safe_name(entry.name) or not fnmatch.fnmatchcase(entry.name, segment):
+                                continue
+                            try:
+                                if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
+                                    nxt.append(entry.path)
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            else:
+                candidate = os.path.join(base, segment)
+                try:
+                    if stat.S_ISDIR(os.lstat(candidate).st_mode):
+                        nxt.append(candidate)
+                except OSError:
+                    pass
+        current = nxt
+        if not current:
+            break
+    return current
+
+
+def probe_rootlesskit():
+    def find():
+        found = set()
+        for pattern in CONFIG["rootlesskit_folders"]:
+            for folder in expand_folders(pattern):
+                try:
+                    with os.scandir(folder) as entries:
+                        for entry in entries:
+                            if not entry.name.startswith("rootlesskit") or not safe_name(entry.name):
+                                continue
+                            try:
+                                if entry.is_symlink():
+                                    continue
+                                if not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+                                    continue
+                            except OSError:
+                                continue
+                            found.add(entry.path)
+                except OSError:
+                    continue
+        return sorted(found)
+    files = bounded(find)
+    if not files:
+        return None
+    batch_size = 512
+    for offset in range(0, len(files), batch_size):
+        batch = files[offset:offset + batch_size]
+        status, out = run([CONFIG["getcap"], "--"] + batch)
+        if status != 0:
+            raise Unknown("getcap failed (status %d)" % status)
+        by_len = sorted(batch, key=len, reverse=True)
+        for line in out.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            # `<path> cap_a,cap_b=ep` (or, older, `<path> = cap_a+ep`): only a file that carries a capability is listed.
+            path = next((file for file in by_len if line.startswith(file + " ")), None)
+            if path is None:
+                raise Unknown("getcap answered a line this build can't read")
+            clauses = line[len(path):].replace("=", " = ").split()
+            names = [word for clause in clauses for word in re.split(r"[,+]", clause) if word.startswith("cap_") or word == "all"]
+            flags = [clause for clause in clauses if not clause.startswith("cap_") and clause not in ("=", "all")]
+            if any(not re.fullmatch(r"[eip+,-]*", flag) for flag in flags):
+                raise Unknown("getcap answered a line this build can't read")
+            # No name (`=ep`) is every capability.
+            if not names or "all" in names or any(name.startswith("cap_net_bind_service") for name in names):
+                return "%s carries a bind capability (%s)" % (path, line[len(path):].strip())
+    return None
+
+
+PROBES = [("socket-unit", probe_socket_unit), ("sysctl", probe_sysctl), ("rootlesskit", probe_rootlesskit)]
+
+
+def causes():
+    """Why custody isn't sure now: one `<probe>: <words>` per failing probe, an unreadable or late one among them."""
+    found = []
+    for name, probe in PROBES:
+        try:
+            cause = probe()
+        except Unknown as unknown:
+            cause = "unknown: %s" % unknown
+        except Deadline:
+            cause = "unknown: no answer within %g s" % CONFIG["deadline"]
+        except Exception as error:  # Anything unexpected is unhealthy too.
+            cause = "unknown: %s" % type(error).__name__
+        if cause:
+            found.append("%s: %s" % (name, cause))
+    return found
+
+
+def serve_status():
+    """`tailscale serve status --json` as (config, raw text); Unknown or Deadline when it can't be read."""
+    status, out = run([CONFIG["tailscale"], "serve", "status", "--json"])
+    if status != 0:
+        raise Unknown("`tailscale serve status --json` failed (status %d)" % status)
+    try:
+        config = json.loads(out)
+    except ValueError:
+        raise Unknown("`tailscale serve status --json` isn't JSON")
+    if not isinstance(config, dict):
+        raise Unknown("`tailscale serve status --json` isn't an object")
+    return config, out
+
+
+def mapped_ports(config):
+    """Every port the configuration serves on, foreground sessions included; Unknown for a key that names none."""
+    ports = set()
+    def port_of(key):
+        tail = key.rsplit(":", 1)[-1]
+        if not re.fullmatch(r"[0-9]{1,5}", tail):
+            raise Unknown("Tailscale's serve configuration has a listener this build can't read")
+        return int(tail)
+    def walk(part):
+        if not isinstance(part, dict):
+            raise Unknown("Tailscale's serve configuration isn't the shape this build knows")
+        for field in ("TCP", "Web", "AllowFunnel"):
+            for key in (part.get(field) or {}):
+                ports.add(port_of(key))
+        for session in (part.get("Foreground") or {}).values():
+            walk(session)
+    walk(config)
+    return ports
+
+
+def backend_ports(config, raw):
+    """The TCP ports whose entry forwards to the backend; and how many other places in the text name the backend
+    (a Web handler, a Foreground session: entries this guard can't take off by port)."""
+    target = re.compile(r":\+?0*%d(?![0-9])" % CONFIG["backend_port"])
+    ports = set()
+    counted = 0
+    tcp = config.get("TCP") or {}
+    if not isinstance(tcp, dict):
+        raise Unknown("Tailscale's serve configuration isn't the shape this build knows")
+    for key, entry in tcp.items():
+        named = len(target.findall(json.dumps(entry)))
+        if named:
+            if not re.fullmatch(r"[0-9]{1,5}", key):
+                raise Unknown("Tailscale's serve configuration has a listener this build can't read")
+            ports.add(int(key))
+            counted += named
+    return ports, max(0, len(target.findall(raw)) - counted)
+
+
+def history_lines():
+    """The record's lines as word lists (none when there is no record yet)."""
+    try:
+        with open(CONFIG["history"], "rb") as handle:
+            text = handle.read().decode("utf-8", "replace")
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return []
+        raise Unknown("%s can't be read (%s)" % (CONFIG["history"], error.strerror))
+    return [line.split() for line in text.split("\n") if line.strip()]
+
+
+def standing(lines):
+    """The port the record says is published now (published, and neither withdrawn verified nor retired since)."""
+    port = None
+    for words in lines:
+        if len(words) < 3:
+            continue
+        kind, subject = words[1], words[2]
+        if kind == "published" and subject.isdigit():
+            port = int(subject)
+        elif kind == "withdrawn" and subject.isdigit() and port == int(subject) and words[3:4] == ["verified"]:
+            port = None
+        elif kind == "retired" and subject.isdigit() and port == int(subject):
+            port = None
+    return port
+
+
+def unverified(lines):
+    """The ports whose last event in the record is a withdrawal that didn't verify: tried again at every pass."""
+    last = {}
+    for words in lines:
+        if len(words) >= 4 and words[1] in ("published", "withdrawn", "retired") and re.fullmatch(r"[0-9]{1,5}", words[2]):
+            last[int(words[2])] = words[1] == "withdrawn" and words[3] != "verified"
+    return sorted(port for port, doubt in last.items() if doubt)
+
+
+def last_of(lines, kinds):
+    for words in reversed(lines):
+        if len(words) >= 2 and words[1] in kinds:
+            return words
+    return None
+
+
+def write_all(fd, data):
+    """Writes every byte of `data` to `fd`, retrying partial writes and failing on a 0-byte write."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "short write")
+        view = view[written:]
+
+
+def record(entries):
+    """Appends `entries` (each `kind fields…`) to the record, one time for all, synced. False when it couldn't."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    text = "".join("%s %s\n" % (now, " ".join(entry.split())) for entry in entries)
+    for entry in entries:
+        sys.stderr.write("vibeswitcher-endpoint-guard: %s\n" % entry)
+    try:
+        fd = os.open(CONFIG["history"], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    except OSError as error:
+        sys.stderr.write("vibeswitcher-endpoint-guard: %s can't be opened (%s): not recorded\n" % (CONFIG["history"], error.strerror))
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != CONFIG["root_uid"] or info.st_mode & 0o022:
+            sys.stderr.write("vibeswitcher-endpoint-guard: %s isn't root's alone: not recorded\n" % CONFIG["history"])
+            return False
+        write_all(fd, text.encode("utf-8"))
+        os.fsync(fd)
+        return True
+    except OSError as error:
+        sys.stderr.write("vibeswitcher-endpoint-guard: %s can't be written (%s)\n" % (CONFIG["history"], error.strerror))
+        return False
+    finally:
+        os.close(fd)
+
+
+def withdraw(port):
+    """Takes the mapping on `port` off and reads it back: (verified, words)."""
+    try:
+        status, _ = run([CONFIG["tailscale"], "serve", "--tls-terminated-tcp=%d" % port, "off"])
+        said = "" if status == 0 else "`serve … off` failed (status %d); " % status
+    except Unknown as unknown:
+        said = "%s; " % unknown
+    except Deadline:
+        said = "`serve … off` didn't answer within %g s; " % CONFIG["deadline"]
+    try:
+        config, raw = serve_status()
+        still, _ = backend_ports(config, raw)
+        if port in mapped_ports(config) or port in still:
+            return False, said + "port %d is still served" % port
+        return True, (said + "read back: gone").strip()
+    except Unknown as unknown:
+        return False, said + "the readback failed: %s" % unknown
+    except Deadline:
+        return False, said + "the readback didn't answer within %g s" % CONFIG["deadline"]
+
+
+def main(argv):
+    if argv not in ([], ["--check"]):
+        sys.stderr.write("usage: vibeswitcher-endpoint-guard [--check]\n")
+        return 64
+    found = causes()
+    if argv == ["--check"]:
+        for cause in found:
+            print(cause)
+        return 1 if found else 0
+
+    try:
+        lines = history_lines()
+    except Unknown as unknown:
+        sys.stderr.write("vibeswitcher-endpoint-guard: %s\n" % unknown)
+        lines = None
+    entries = []
+    # What Tailscale serves now: for the record's snapshot, and for every mapping to the backend.
+    served, to_backend, others, status_words = None, set(), 0, None
+    try:
+        config, raw = serve_status()
+        served = mapped_ports(config)
+        to_backend, others = backend_ports(config, raw)
+    except Unknown as unknown:
+        status_words = str(unknown)
+    except Deadline:
+        status_words = "`tailscale serve status --json` didn't answer within %g s" % CONFIG["deadline"]
+    if served is not None and lines is not None:
+        snapshot = ",".join(str(port) for port in sorted(served)) or "-"
+        last = last_of(lines, ("snapshot",))
+        if last is None or last[2:3] != [snapshot]:
+            entries.append("snapshot %s" % snapshot)
+
+    if others:
+        # Not the exact route: another kind of entry forwards to the backend, and this guard can't take it off.
+        found.append("serve: %d other entr%s name the backend (only a TCP forward is the endpoint's route)" % (others, "y" if others == 1 else "ies"))
+    published = standing(lines) if lines is not None else None
+    if not found:
+        previous = last_of(lines or [], ("unhealthy", "healthy"))
+        if previous is not None and previous[1] == "unhealthy":
+            entries.append("healthy")
+        # A withdrawal that didn't verify is tried again at every pass, healthy or not, until it does: custody of
+        # that origin is in doubt, and only the updater publishes again.
+        doubt = False
+        for port in unverified(lines or []):
+            verified, words = withdraw(port)
+            doubt = doubt or not verified
+            entries.append("withdrawn %d %s %s" % (port, "verified" if verified else "unverified", words))
+        if entries and not record(entries):
+            return 2
+        return 2 if doubt else 0
+
+    said = "; ".join(found)
+    previous = last_of(lines or [], ("unhealthy", "healthy"))
+    targets = sorted(to_backend | ({published} if published is not None else set()) | set(unverified(lines or [])))
+    # Every cause is recorded when it changes, and always beside a withdrawal.
+    if targets or lines is None or previous is None or previous[1] != "unhealthy" or " ".join(previous[2:]) != " ".join(said.split()):
+        entries.append("unhealthy %s" % said)
+    # Another entry naming the backend stays: this guard can't take it off.
+    doubt = others > 0
+    if status_words is not None and not targets:
+        # What is served can't be read, and the record names nothing published: nothing to take off by name, and
+        # nothing known to be off.
+        sys.stderr.write("vibeswitcher-endpoint-guard: %s, and the record names no published port\n" % status_words)
+        doubt = True
+    for port in targets:
+        verified, words = withdraw(port)
+        doubt = doubt or not verified
+        entries.append("withdrawn %d %s %s" % (port, "verified" if verified else "unverified", words))
+    if lines is None:
+        doubt = True
+    if entries and not record(entries):
+        return 2
+    return 2 if doubt else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

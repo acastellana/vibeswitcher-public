@@ -1,0 +1,21 @@
+BrokenPipeProbeTests.swift  the whole file: it tests the SIGPIPE probe (EPipeProbe.swift), the Mac's alone
+CookieJarTests.swift  the PreviewProxyTests extension (aDevServersLoginCookieStaysOnTheMacAndComesBack): the preview proxy is the Mac's (Network.framework)
+DevPreviewHardeningTests.swift  the PreviewProxyTests extension and its ResettingServer: the preview proxy is the Mac's (Network.framework)
+DevPreviewTests.swift  PreviewProxyTests and its helpers (FakeUpstream, exchange, exchangeDetailed, upgradeExchange, refusesConnections): the preview proxy is the Mac's (Network.framework)
+EPipeProbe.swift  the whole file: the SIGPIPE probe rebinds the bundle's write symbols through Mach-O's tables and snapshots threads through Mach; on Linux the run ignores SIGPIPE (TestSupport.swift) and a write to a gone reader is EPIPE in the test that made it
+ImageDiffTests.swift  the whole file: scripts/ui-journeys.sh's screenshot comparer reads and writes its PNGs through ImageIO, and compares the Mac app's shots (Sources/VibeCore/MacOnly/ImageDiff.swift)
+InstallRelaunchTests.swift  scripts/build-app.sh's install step replaces and relaunches the Mac app's bundle (pgrep -x, osascript, codesign); on Linux its script never ends, and the status read of it after the hang guard ends the whole run (Foundation traps)
+KeptImagesTests.swift  aLargeImageIsDownscaled: a smaller copy of an image is ImageIO's (Platform.Images.pngThumbnail is nil on Linux)
+KeychainLiveTests.swift  the login Keychain (Security.framework)
+LaunchPreflightTests.swift  xcodeSelectFailingSaysToInstallTheCommandLineTools and aGitThatsTheStubSaysSo: xcode-select, the Command Line Tools and Apple's git stub are the Mac's (Platform.Tools.developerToolsApply is false on Linux, which runs linuxAsksAfterNoDeveloperToolsAndRunsGit in their place)
+LeadGuardRailsTests.swift  aStrayPkillIsRefusedToEveryRole's pgrep of a scratch process: BSD pgrep and pkill read an option after the pattern as a second pattern, the hazard it shows; procps' (Linux) read it as that option (-n, the newest). The deny rules and the brief are checked on Linux too
+MCPHandoverTests.swift  anUnsignedBuildLeavesTheOldOneServing: code signing (codesign, a kernel that kills an unsigned binary) is the Mac's; Linux runs aBuildKilledAsItStartsLeavesTheOldOneServing in its place
+MacSealListTests.swift  addACL and everyRowDetectsAChange's ACL step: an extended ACL set through acl_set_file (ACL_TYPE_EXTENDED) is the Mac's; the Mac list's other tests are disabled on Linux, and theListIsEmptyOnLinux runs there
+PreferenceLedger.swift  wraps NSUserDefaults' suite initializer through the Objective-C runtime, for the files cfprefsd writes: Linux has neither
+PreferencesCheckTests.swift  aSuiteOpenedInThisProcessIsInTheRunsLedger: the ledger's hook is the Mac's (PreferenceLedger.swift)
+ProcessTableTests.swift  aTerminalIsNamedByItsNumber and its openPty: TerminalNames and devname() are the Mac's
+PublicTreeLintTests.swift  theToolWritesOneRootCommitByANoreplyAuthor: scripts/public-tree.sh compiles its tool with swiftc alone, whose SHA256 is CryptoKit's (the cutover runs it on the Mac); the table, the scrub and the tree's check run on Linux too
+SessionStraysTests.swift  procargsGiveTheArgumentsAndTheEnvironmentNotTheKernelsOwn: ProcessTable.parse(procargs:) reads the Mac's KERN_PROCARGS2
+StatusAccessibilityTests.swift  marksStayInsideTheirRect: StatusMark's shapes are CGPaths
+V2CloneScriptTests.swift  the whole file (main's of 2026-11-30, the merge of 2026-12-01): scripts/v2-clone.sh, the lead's Mac tooling for v2 tasks (the slots beside the Mac's main checkout, its builds); no Linux node runs it
+WatchedSizesTests.swift  aBinaryOverTheLimitFails and eightyPercentOfTheLimitFailsEarly: scripts/lib/watched-sizes.sh measures a file with BSD's stat -f %z, for scripts/build-app.sh's Mac app; GNU's stat reads -f as a file system's status

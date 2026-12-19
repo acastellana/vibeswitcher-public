@@ -1,0 +1,117 @@
+== registered-ports (2026-12-01 19:21, run from: a shell session of the app's host (a shell card))
+== job-hardened
+[job-hardened at main] pid=93198 ppid=1 parent=? csflags=0x22011311 runtime=yes xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x813
+[job-hardened at main] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-hardened at main] slot 0   name=0x1a13 type_kr=0x0 rights=send refs_send=1 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=none kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[job-hardened at main] slot 1   null
+[job-hardened at main] slot 2   null
+[job-hardened at main] holdsRegisteredPorts=true
+[job-hardened] SecCodeCopySelf=0 getpwuid=found
+[job-hardened after CF, Security, getpwuid] pid=93198 ppid=1 parent=? csflags=0x22011311 runtime=yes xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x813
+[job-hardened after CF, Security, getpwuid] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-hardened after CF, Security, getpwuid] slot 0   name=0x1103 type_kr=0x0 rights=send refs_send=1 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=none kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[job-hardened after CF, Security, getpwuid] slot 1   null
+[job-hardened after CF, Security, getpwuid] slot 2   null
+[job-hardened after CF, Security, getpwuid] holdsRegisteredPorts=true
+[job-hardened] cleared: mach_ports_register(NULL, 0)=0x0
+[job-hardened after the clear] pid=93198 ppid=1 parent=? csflags=0x22011311 runtime=yes xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x813
+[job-hardened after the clear] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-hardened after the clear] slot 0   null
+[job-hardened after the clear] slot 1   null
+[job-hardened after the clear] slot 2   null
+[job-hardened after the clear] holdsRegisteredPorts=false
+[job-hardened] after the clear: SecCodeCopySelf=0 SecCodeCheckValidity=0 getpwuid=found bootstrap_look_up=0x0 notify_post=0 xpc=Connection interrupted
+[job-hardened's spawned child] pid=93202 ppid=93198 parent=ports-hardened csflags=0x22011311 runtime=yes xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x813
+[job-hardened's spawned child] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-hardened's spawned child] slot 0   null
+[job-hardened's spawned child] slot 1   null
+[job-hardened's spawned child] slot 2   null
+[job-hardened's spawned child] holdsRegisteredPorts=false
+[job-hardened] end
+== job-plain
+[job-plain at main] pid=93347 ppid=1 parent=? csflags=0x22020201 runtime=no xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x80b
+[job-plain at main] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-plain at main] slot 0   name=0xb07 type_kr=0x0 rights=send refs_send=1 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=none kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[job-plain at main] slot 1   null
+[job-plain at main] slot 2   null
+[job-plain at main] holdsRegisteredPorts=true
+[job-plain] SecCodeCopySelf=0 getpwuid=found
+[job-plain after CF, Security, getpwuid] pid=93347 ppid=1 parent=? csflags=0x22020201 runtime=no xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x80b
+[job-plain after CF, Security, getpwuid] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-plain after CF, Security, getpwuid] slot 0   name=0xe03 type_kr=0x0 rights=send refs_send=1 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=none kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[job-plain after CF, Security, getpwuid] slot 1   null
+[job-plain after CF, Security, getpwuid] slot 2   null
+[job-plain after CF, Security, getpwuid] holdsRegisteredPorts=true
+[job-plain] cleared: mach_ports_register(NULL, 0)=0x0
+[job-plain after the clear] pid=93347 ppid=1 parent=? csflags=0x22020201 runtime=no xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x80b
+[job-plain after the clear] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-plain after the clear] slot 0   null
+[job-plain after the clear] slot 1   null
+[job-plain after the clear] slot 2   null
+[job-plain after the clear] holdsRegisteredPorts=false
+[job-plain] after the clear: SecCodeCopySelf=0 SecCodeCheckValidity=0 getpwuid=found bootstrap_look_up=0x0 notify_post=0 xpc=Connection interrupted
+[job-plain's spawned child] pid=93352 ppid=93347 parent=ports csflags=0x22020201 runtime=no xpc_service=dev.vibeswitcher.measure.ports.92506 bootstrap_port=0x813
+[job-plain's spawned child] lookup_kr=0x0 ((os/kern) successful) count=3
+[job-plain's spawned child] slot 0   null
+[job-plain's spawned child] slot 1   null
+[job-plain's spawned child] slot 2   null
+[job-plain's spawned child] holdsRegisteredPorts=false
+[job-plain] end
+== terminal-hardened
+[terminal-hardened at main] pid=92586 ppid=92506 parent=bash csflags=0x22011311 runtime=yes xpc_service=(unset) bootstrap_port=0x80f
+[terminal-hardened at main] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-hardened at main] slot 0   name=0x80f type_kr=0x0 rights=send refs_send=5 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=bootstrap_port+task_special_4 kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[terminal-hardened at main] slot 1   null
+[terminal-hardened at main] slot 2   null
+[terminal-hardened at main] holdsRegisteredPorts=true
+[terminal-hardened] SecCodeCopySelf=0 getpwuid=found
+[terminal-hardened after CF, Security, getpwuid] pid=92586 ppid=92506 parent=bash csflags=0x22011311 runtime=yes xpc_service=(unset) bootstrap_port=0x80f
+[terminal-hardened after CF, Security, getpwuid] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-hardened after CF, Security, getpwuid] slot 0   name=0x80f type_kr=0x0 rights=send refs_send=5 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=bootstrap_port+task_special_4 kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[terminal-hardened after CF, Security, getpwuid] slot 1   null
+[terminal-hardened after CF, Security, getpwuid] slot 2   null
+[terminal-hardened after CF, Security, getpwuid] holdsRegisteredPorts=true
+[terminal-hardened] cleared: mach_ports_register(NULL, 0)=0x0
+[terminal-hardened after the clear] pid=92586 ppid=92506 parent=bash csflags=0x22011311 runtime=yes xpc_service=(unset) bootstrap_port=0x80f
+[terminal-hardened after the clear] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-hardened after the clear] slot 0   null
+[terminal-hardened after the clear] slot 1   null
+[terminal-hardened after the clear] slot 2   null
+[terminal-hardened after the clear] holdsRegisteredPorts=false
+[terminal-hardened] after the clear: SecCodeCopySelf=0 SecCodeCheckValidity=0 getpwuid=found bootstrap_look_up=0x0 notify_post=0 xpc=Connection interrupted
+[terminal-hardened's spawned child] pid=92589 ppid=92586 parent=ports-hardened csflags=0x22011311 runtime=yes xpc_service=(unset) bootstrap_port=0x80f
+[terminal-hardened's spawned child] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-hardened's spawned child] slot 0   null
+[terminal-hardened's spawned child] slot 1   null
+[terminal-hardened's spawned child] slot 2   null
+[terminal-hardened's spawned child] holdsRegisteredPorts=false
+[terminal-hardened] end
+== terminal-plain
+[terminal-plain at main] pid=92569 ppid=92506 parent=bash csflags=0x22020201 runtime=no xpc_service=(unset) bootstrap_port=0x807
+[terminal-plain at main] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-plain at main] slot 0   name=0x807 type_kr=0x0 rights=send refs_send=5 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=bootstrap_port+task_special_4 kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[terminal-plain at main] slot 1   null
+[terminal-plain at main] slot 2   null
+[terminal-plain at main] holdsRegisteredPorts=true
+[terminal-plain] SecCodeCopySelf=0 getpwuid=found
+[terminal-plain after CF, Security, getpwuid] pid=92569 ppid=92506 parent=bash csflags=0x22020201 runtime=no xpc_service=(unset) bootstrap_port=0x807
+[terminal-plain after CF, Security, getpwuid] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-plain after CF, Security, getpwuid] slot 0   name=0x807 type_kr=0x0 rights=send refs_send=5 refs_receive=0 refs_send-once=0 refs_dead=0 same_as=bootstrap_port+task_special_4 kobject_kr=0x0 kobject_type=4294967295 kobject=""
+[terminal-plain after CF, Security, getpwuid] slot 1   null
+[terminal-plain after CF, Security, getpwuid] slot 2   null
+[terminal-plain after CF, Security, getpwuid] holdsRegisteredPorts=true
+[terminal-plain] cleared: mach_ports_register(NULL, 0)=0x0
+[terminal-plain after the clear] pid=92569 ppid=92506 parent=bash csflags=0x22020201 runtime=no xpc_service=(unset) bootstrap_port=0x807
+[terminal-plain after the clear] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-plain after the clear] slot 0   null
+[terminal-plain after the clear] slot 1   null
+[terminal-plain after the clear] slot 2   null
+[terminal-plain after the clear] holdsRegisteredPorts=false
+[terminal-plain] after the clear: SecCodeCopySelf=0 SecCodeCheckValidity=0 getpwuid=found bootstrap_look_up=0x0 notify_post=0 xpc=Connection interrupted
+[terminal-plain's spawned child] pid=92585 ppid=92569 parent=ports csflags=0x22020201 runtime=no xpc_service=(unset) bootstrap_port=0x807
+[terminal-plain's spawned child] lookup_kr=0x0 ((os/kern) successful) count=3
+[terminal-plain's spawned child] slot 0   null
+[terminal-plain's spawned child] slot 1   null
+[terminal-plain's spawned child] slot 2   null
+[terminal-plain's spawned child] holdsRegisteredPorts=false
+[terminal-plain] end

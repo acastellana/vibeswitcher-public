@@ -1,0 +1,403 @@
+import Foundation
+import VibeCore
+
+/// What a held thing is, in plain words (2026-11-25, the user after `vibeswitcher approve`: "I just accepted them but I
+/// have no idea what I did"). Each held item of a config card gets a `kind`, a short `what`, and where known `from` and
+/// `to`, from the node's own reading of the names it holds and the disk now: Claude Code's own update, a plugin's
+/// update, VibeSwitcher's own switch or install, a checkout's `.git/config`, the Windows Startup folder, a settings
+/// file's key; anything else is its name. A description, never a judgement: what is held, sealed and asked is the same.
+/// Every word taken from the disk (a version, a commit, a file's name) goes through `ConfigSeal.inert`.
+public enum HeldWhat {
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        case claudeUpdate = "claude-update"
+        case pluginUpdate = "plugin-update"
+        case buildSwitch = "build-switch"
+        case gitConfig = "git-config"
+        case startup
+        case settings
+        case other
+    }
+
+    public struct Described: Codable, Equatable, Sendable {
+        public var kind: Kind
+        public var what: String
+        public var from: String?
+        public var to: String?
+
+        public init(kind: Kind, what: String, from: String? = nil, to: String? = nil) {
+            self.kind = kind
+            self.what = what
+            self.from = from
+            self.to = to
+        }
+    }
+
+    /// What the disk says now, read once per card (`facts(home:)`); a test gives its own.
+    public struct Facts: Sendable {
+        /// The version Claude Code's `~/.local/bin/claude` link names in its versions folder.
+        public var claudeVersion: String?
+        /// A plugin's installed version, by "<plugin>@<marketplace>".
+        public var pluginVersions: [String: String]
+        /// The build VibeSwitcher's unit starts (`ExecStart`'s builds folder).
+        public var unitBuild: String?
+        /// The build this node runs (its own build folder's record, never the builds folder's): the one build a held
+        /// card may say looks like the user's install or start (the security review's I2).
+        public var runningBuild: String?
+        /// The Windows Startup shortcuts not on the known list, by name.
+        public var unknownStartup: [String]
+        /// The builds folder's own record of its last install (`installs`' last line: the commit and when), on a Mac node.
+        public var lastInstall: (commit: String, at: Date)?
+        /// The build whose agent `vibeswitcher start` writes the node's launch agent file as now, byte for byte
+        /// (`NodeAgent.check`, at login or not), on a Mac node; nil when it is no such file.
+        public var plistIsStarts: String?
+        /// The build the builds folder's `current` link names, on a node with one.
+        public var currentBuild: String?
+        /// Whether the builds folder and the LaunchAgents folder hold no entry whose name has a comma, so a listing's
+        /// change words ("<name> added, <name> changed") read back unambiguously (`listingChanges`).
+        public var listingsPlain = false
+
+        public init(claudeVersion: String? = nil, pluginVersions: [String: String] = [:], unitBuild: String? = nil, unknownStartup: [String] = []) {
+            self.claudeVersion = claudeVersion
+            self.pluginVersions = pluginVersions
+            self.unitBuild = unitBuild
+            self.unknownStartup = unknownStartup
+        }
+    }
+
+    static var versions: String { "~/.local/share/claude/versions" }
+    static var bin: String { "~/.local/bin" }
+    static var pluginPrefix: String { "~/.claude/plugins: " }
+    static let checkoutPluginPrefix = "plugin "
+    static var builds: String { "~/.vibeswitcher/v2/builds" }
+    static var launchAgents: String { "~/Library/LaunchAgents" }
+    static var nodePlist: String { "~/" + MacSealList.plist }
+    /// A time as the card says it: the day, hour and minute on this machine's clock (the security review's I2: an hour
+    /// alone made a day-old record read as today's).
+    static func clock(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// Beside a held thing the node's own install or start writes (the builds folder, the node's launch agent file and
+    /// its folder), what makes it look like theirs (2026-12-06: a hold whose four things were all the user's own install
+    /// and restart minutes before said nothing of it). Only from what the thing itself shows, in "looks like" words, as
+    /// `describe` says a likeness, and only of the build this node runs (`Facts.runningBuild`, from its own build
+    /// folder: vouched from outside the builds folder, the security review's I2: a planted build with its own record,
+    /// `current` link and a template plist earned the words): a builds folder whose one change is that build's new
+    /// entry (`describe`'s install shape) and its `installs` record naming it last, with the record's day and time; a
+    /// launch agent file byte for byte what `start` writes for it. The whole commit said. Anything else (a changed
+    /// binary, another build, another agent beside it, a file `start` doesn't write) says nothing more. Still held,
+    /// still the user's Accept; never why a thing is left out or accepted.
+    static func provenance(_ item: ConfigHoldStore.Item, described: Described, facts: Facts) -> String? {
+        let files = paths(item)
+        // The folder's install shape (`describe`'s: a new build's files only), or, where the folder is a listing (the
+        // Mac's row: its entries, not their files), the new build's entry added and its own `installs` and `current`
+        // beside it, `current` naming that build: either way the build the record names last.
+        guard let running = facts.runningBuild, NodeUnit.isCommit(running) else { return nil }
+        let listed = facts.lastInstall.map { install in
+            guard install.commit == running, facts.currentBuild == install.commit, let changes = listingChanges(item, facts: facts) else { return false }
+            return changes.contains { $0 == (install.commit, "added") } && changes.allSatisfy { name, verb in
+                (name == "." && verb == "changed") || (name == install.commit && verb == "added")
+                    || (["installs", "current"].contains(name) && ["changed", "added"].contains(verb))
+            }
+        } ?? false
+        let shaped = described.kind == .buildSwitch && facts.lastInstall?.commit == running
+            && described.to.map { running.hasPrefix($0) } == true
+        if item.name == builds, shaped || listed, let install = facts.lastInstall {
+            return "the builds folder's record names build \(inert(install.commit)) installed on \(clock(install.at)), the build this node runs: looks like your install"
+        }
+        let plistName = (MacSealList.plist as NSString).lastPathComponent
+        let agentsOnly: Bool = {
+            guard item.name == launchAgents else { return false }
+            if !files.isEmpty { return files.allSatisfy { $0 == plistName } }
+            guard let changes = listingChanges(item, facts: facts) else { return false }
+            return changes.contains { $0.name == plistName }
+                && changes.allSatisfy { ($0.name == plistName || $0.name == ".") && ["changed", "added"].contains($0.verb) }
+        }()
+        let plistOnly = item.name == nodePlist || agentsOnly
+        if plistOnly, let build = facts.plistIsStarts, build == running {
+            return "byte for byte the launch agent file `vibeswitcher start` writes for build \(inert(build)), the build this node runs: looks like your start"
+        }
+        return nil
+    }
+
+    /// A listing's change words read back as (entry name, what happened) pairs ("<name> added, <name> changed"), only
+    /// where no entry of the two folders has a comma in its name (`Facts.listingsPlain`): nil otherwise, or for none.
+    static func listingChanges(_ item: ConfigHoldStore.Item, facts: Facts) -> [(name: String, verb: String)]? {
+        guard facts.listingsPlain, item.files.isEmpty, let change = item.change, !change.isEmpty else { return nil }
+        var pairs: [(name: String, verb: String)] = []
+        for part in change.components(separatedBy: ", ") {
+            guard let space = part.lastIndex(of: " ") else { return nil }
+            pairs.append((String(part[..<space]), String(part[part.index(after: space)...])))
+        }
+        return pairs
+    }
+
+    /// `describe`, with what the node's own install or start explains of it said after (`provenance`).
+    public static func described(_ item: ConfigHoldStore.Item, facts: Facts) -> Described {
+        var about = describe(item, facts: facts)
+        if let said = provenance(item, described: about, facts: facts) { about.what += " (" + said + ")" }
+        return about
+    }
+    static var units: String { "~/.config/systemd/user" }
+    static let unitFile = "vibeswitcher-node.service"
+
+    static func inert(_ text: String) -> String { ConfigSeal.inert(text, limit: 120) }
+
+    static func isVersion(_ name: String) -> Bool { name.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil }
+
+    /// The paths a held item's files name (`ConfigSeal.HeldFile.path`), changed, added or removed.
+    static func paths(_ item: ConfigHoldStore.Item) -> [String] { item.files.map(\.path) }
+
+    /// `item` described: always its path, in neutral words. What the disk says now (a link's target, a plugin's record,
+    /// the unit's build) is any process's to write, so a likeness to an update is said as one ("looks like …"), never as
+    /// a fact, and nothing here is ever why a thing is left out, folded unread or accepted (the review of 2026-11-25).
+    public static func describe(_ item: ConfigHoldStore.Item, facts: Facts) -> Described {
+        let name = item.name
+        let files = paths(item)
+        let change = item.change.map(inert)
+        switch name {
+        case versions:
+            // Only new files, each named as a version: anything changed or removed beside them isn't an update.
+            let added = item.files.filter { $0.change == .added }.map { ($0.path as NSString).lastPathComponent }
+            guard !added.isEmpty, added.count == item.files.count, added.allSatisfy(isVersion) else {
+                return Described(kind: .other, what: versions + (files.isEmpty ? " changed" : ": \(listed(files)) changed"))
+            }
+            let to = added.max { $0.compare($1, options: .numeric) == .orderedAscending }.map(inert)
+            return Described(kind: .claudeUpdate, what: "\(versions): \(listed(added)) added (looks like Claude Code's own update)", to: to)
+        case bin:
+            // Only the claude link, now naming a version in Claude Code's own folder: looks like its update.
+            if let version = facts.claudeVersion, !files.isEmpty, files.allSatisfy({ $0 == "claude" }) {
+                return Described(kind: .claudeUpdate, what: "~/.local/bin/claude now points to \(inert(version)) (looks like Claude Code's own update)",
+                                 to: inert(version))
+            }
+            return Described(kind: .other, what: bin + (files.isEmpty ? " changed" : ": \(listed(files)) changed"))
+        case builds:
+            // An install only when every file is new and under a commit's folder, each such folder with its own new
+            // build-info (a new build's): anything changed, removed or beside them is named as it is.
+            let commits = Set(files.map { String($0.split(separator: "/").first ?? "") })
+            let installs = !files.isEmpty && item.files.allSatisfy { $0.change == .added } && commits.allSatisfy(NodeUnit.isCommit)
+                && files.allSatisfy { $0.contains("/") } && commits.allSatisfy { files.contains($0 + "/" + BuildInfo.fileName) }
+            // More than one new build at once isn't one install: each named, never folded.
+            if installs, commits.count > 1 {
+                return Described(kind: .other, what: "\(builds): \(commits.count) builds added: " + commits.sorted().map { inert(String($0.prefix(8))) }.joined(separator: ", "))
+            }
+            guard installs, commits.count == 1, let first = commits.first else {
+                return Described(kind: .other, what: builds + (files.isEmpty ? " changed" : ": \(listed(files)) changed"))
+            }
+            let short = String(first.prefix(8))
+            return Described(kind: .buildSwitch, what: "\(builds): build \(short) added (looks like VibeSwitcher's own install)", to: short)
+        case units:
+            // The unit file itself and nothing else: a drop-in (`.d/`) or any other file is named as it is.
+            guard files == [unitFile], let build = facts.unitBuild else {
+                return Described(kind: .other, what: units + (files.isEmpty ? " changed" : ": \(listed(files)) changed"))
+            }
+            let short = String(build.prefix(8))
+            return Described(kind: .buildSwitch, what: "\(units)/\(unitFile) now starts build \(short) (looks like VibeSwitcher's own switch)", to: short)
+        case StartupShortcuts.listFile.withHome:
+            return Described(kind: .startup, what: "~/\(StartupShortcuts.listFile) (your list of known Windows Startup shortcuts) changed")
+        default: break
+        }
+        if name.hasPrefix(pluginPrefix) || (name.hasPrefix(checkoutPluginPrefix) && name.hasSuffix(" (main checkout)")) {
+            var id = name.hasPrefix(pluginPrefix) ? String(name.dropFirst(pluginPrefix.count)) : String(name.dropFirst(checkoutPluginPrefix.count))
+            if let checkout = id.range(of: " (main checkout)") { id = String(id[..<checkout.lowerBound]) }
+            // Moved to a new version folder and nothing else said: looks like the plugin's update; anything else, said.
+            let updated = item.change == "version folder changed"
+            let to = facts.pluginVersions[id].map(inert)
+            guard updated else { return Described(kind: .other, what: inert(name) + (change.map { ": \($0)" } ?? " changed")) }
+            return Described(kind: .pluginUpdate, what: inert(name) + (to.map { ": now version \($0)" } ?? ": a new version folder") + " (looks like the plugin's own update)",
+                             to: to)
+        }
+        if name.hasPrefix(".git/config") || name == "~/.gitconfig" || name == "~/.config/git/config" {
+            // Its keys only as data the vault kept (`ConfigSeal.keyChanges`, from a strict parse: `gitKeys`), never read
+            // back out of the joined words; none kept: it changed, nothing more. A branch's tracking entry the plain
+            // phrase only when that is every key that changed; else every key that may run a command named first.
+            guard let keys = item.keys, !keys.isEmpty else { return Described(kind: .gitConfig, what: "\(inert(name)) changed") }
+            let branches = tracking(keys)
+            if !branches.isEmpty {
+                return Described(kind: .gitConfig, what: "\(inert(name)): the tracking entry of branch \(branches.map(inert).joined(separator: ", ")) ("
+                                 + keys.map { ConfigSeal.inert("\($0.key) \($0.change.rawValue)", limit: 200) }.joined(separator: ", ") + ")")
+            }
+            return Described(kind: .gitConfig, what: "\(inert(name)): " + gitKeysSaid(keys))
+        }
+        if name.contains("/Start Menu/Programs/Startup") {
+            let names = facts.unknownStartup
+            return Described(kind: .startup, what: inert(name) + (names.isEmpty ? " changed" : ": \(listed(names)) not on your list of known shortcuts"))
+        }
+        if name.contains("settings.json") || name.contains("settings.local.json") {
+            return Described(kind: .settings, what: inert(name) + (change.map { ": \($0)" } ?? " changed"))
+        }
+        return Described(kind: .other, what: inert(name) + (change.map { ": \($0)" } ?? " changed"))
+    }
+
+    /// Whether `kind` is one of what the node recognises as an update (Claude Code's, a plugin's, VibeSwitcher's own):
+    /// only those may be counted instead of named on a default screen; everything else is always named.
+    public static func looksLikeUpdate(_ kind: Kind) -> Bool { [.claudeUpdate, .pluginUpdate, .buildSwitch].contains(kind) }
+
+    /// A branch's tracking entry's keys: what `git push -u`, `git branch --set-upstream-to` and an editor's merge base
+    /// write, nothing that runs.
+    static let trackingFields: Set<String> = ["remote", "merge", "rebase", "pushremote", "vscode-merge-base"]
+
+    /// The git keys that run nothing: who commits, and a branch's tracking entry (`trackingFields`). Every other key
+    /// may run a command (git has many: `core.*`, `alias.*`, `diff.*.textconv`, `merge.*.driver`, `pager.*`,
+    /// `gpg.program`, `remote.*.uploadpack`, `include.path` …): an allowlist, so a key not listed here is never taken
+    /// as harmless (the review of 2026-11-25).
+    static func isBenignGitKey(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        if lower == "user.name" || lower == "user.email" { return true }
+        guard lower.hasPrefix("branch."), let dot = lower.lastIndex(of: "."), lower.index(lower.startIndex, offsetBy: "branch.".count) < dot else { return false }
+        return trackingFields.contains(String(lower[lower.index(after: dot)...]))
+    }
+
+    /// Git settings that may run a command named on the card at most; past it, counted.
+    static let gitKeysNamed = 6
+
+    /// A git config's changed keys said for the card: every key that may run a command first, each made inert on its
+    /// own and never cut ("core.hookspath added, diff.x.textconv changed"), more than `gitKeysNamed` of them counted
+    /// instead; the harmless ones after them counted ("and 3 others"), or, when they are all there is, named.
+    static func gitKeysSaid(_ keys: [ConfigSeal.KeyChange]) -> String {
+        let word = { (key: ConfigSeal.KeyChange) in ConfigSeal.inert("\(key.key) \(key.change.rawValue)", limit: 200) }
+        let mayRun = keys.filter { !isBenignGitKey($0.key) }
+        let benign = keys.filter { isBenignGitKey($0.key) }
+        var said: [String] = []
+        if mayRun.count > gitKeysNamed {
+            said.append("\(mayRun.count) git settings that can run commands changed (--long lists them)")
+        } else {
+            said += mayRun.map(word)
+        }
+        if mayRun.isEmpty {
+            said += benign.prefix(gitKeysNamed).map(word)
+            if benign.count > gitKeysNamed { said.append("and \(benign.count - gitKeysNamed) more") }
+        } else if !benign.isEmpty {
+            said.append("and \(benign.count) other\(benign.count == 1 ? "" : "s")")
+        }
+        return said.joined(separator: ", ")
+    }
+
+    /// The branches whose tracking entry (`trackingFields`) is all that changed; empty when any other key did.
+    static func tracking(_ keys: [ConfigSeal.KeyChange]) -> [String] {
+        var branches: [String] = []
+        for key in keys {
+            let lower = key.key.lowercased()
+            guard lower.hasPrefix("branch."), isBenignGitKey(key.key), let dot = key.key.lastIndex(of: ".") else { return [] }
+            let branch = String(key.key[key.key.index(key.key.startIndex, offsetBy: "branch.".count)..<dot])
+            if !branches.contains(branch) { branches.append(branch) }
+        }
+        return branches
+    }
+
+    static func listed(_ names: [String]) -> String {
+        guard !names.isEmpty else { return "something" }
+        let shown = names.prefix(3).map(inert).joined(separator: ", ")
+        return shown + (names.count > 3 ? " and \(names.count - 3) more" : "")
+    }
+
+    /// What a card names by default, in order: everything that isn't a recognised update (settings, git config, shell
+    /// files, anything unknown), each named, never capped; then the updates, named while fewer than `named` lines are
+    /// said, the rest counted (`folded`). Each named with what it is against the last accept when it can't be compared.
+    public static func shown(_ items: [ConfigHoldStore.Item], named: Int = 3) -> (lines: [String], folded: Int) {
+        let described = items.map { item -> (what: String, update: Bool) in
+            let about = item.about ?? Described(kind: .other, what: inert(item.name))
+            let uncompared = (item.sinceAccept ?? "").hasPrefix(AcceptedSnapshot.unvouchedPrefix)
+            return (about.what + (uncompared ? " (can't be compared with your last accept)" : ""), looksLikeUpdate(about.kind))
+        }
+        return self.named(described, room: named)
+    }
+
+    /// The rule both a card's lines and the page follow: every entry that isn't an update named, in order; then the
+    /// updates while fewer than `room` lines are said; the rest counted.
+    public static func named(_ entries: [(what: String, update: Bool)], room: Int = 3) -> (lines: [String], folded: Int) {
+        var lines = entries.filter { !$0.update }.map(\.what)
+        let updates = entries.filter(\.update).map(\.what)
+        let left = max(0, room - lines.count)
+        lines += updates.prefix(left)
+        return (lines, max(0, updates.count - left))
+    }
+
+    /// The card's line for a receipt or a title: the first thing named, and how many more.
+    public static func summary(items: [ConfigHoldStore.Item]) -> String? {
+        let said = shown(items, named: 1)
+        guard let first = said.lines.first else { return nil }
+        let more = items.count - 1
+        return first + (more > 0 ? "; and \(more) more" : "")
+    }
+
+    /// The disk read for `home`: Claude Code's link, the plugins' record, VibeSwitcher's unit, the Startup folders.
+    public static func facts(home: String, running: String? = nil) -> Facts {
+        var facts = Facts()
+        facts.runningBuild = running
+        let link = (home as NSString).appendingPathComponent(".local/bin/claude")
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link) {
+            let resolved = target.hasPrefix("/") ? target : ((link as NSString).deletingLastPathComponent as NSString).appendingPathComponent(target)
+            let standard = (resolved as NSString).standardizingPath
+            let folder = (home as NSString).appendingPathComponent(".local/share/claude/versions")
+            let version = (standard as NSString).lastPathComponent
+            if (standard as NSString).deletingLastPathComponent == folder, isVersion(version) { facts.claudeVersion = version }
+        }
+        let record = (home as NSString).appendingPathComponent(".claude/plugins/installed_plugins.json")
+        if let data = small(record, limit: 4 << 20),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let plugins = object["plugins"] as? [String: Any] {
+            for (id, installs) in plugins {
+                if let version = ((installs as? [[String: Any]])?.first?["version"] as? String) { facts.pluginVersions[id] = version }
+            }
+        }
+        let unit = (home as NSString).appendingPathComponent(".config/systemd/user/" + unitFile)
+        if let data = small(unit, limit: 64 << 10) {
+            let text = String(decoding: data, as: UTF8.self)
+            for line in text.split(separator: "\n") where line.hasPrefix("ExecStart=") {
+                for part in line.split(separator: "/") where NodeUnit.isCommit(String(part)) { facts.unitBuild = String(part) }
+            }
+        }
+        // The builds folder's record of its installs (`installs`: "<commit> <time>" a line), its last line.
+        if let data = small((home as NSString).appendingPathComponent(".vibeswitcher/v2/builds/installs"), limit: 1 << 20),
+           let last = String(decoding: data, as: UTF8.self).split(separator: "\n").last {
+            let parts = last.split(separator: " ")
+            if parts.count == 2, NodeUnit.isCommit(String(parts[0])), let at = ISO8601DateFormatter().date(from: String(parts[1])) {
+                facts.lastInstall = (String(parts[0]), at)
+            }
+        }
+        facts.listingsPlain = [NodeFolders.defaultPrefix(accountHome: home), (NodeAgent.path(home: home) as NSString).deletingLastPathComponent].allSatisfy {
+            ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).allSatisfy { !$0.contains(",") }
+        }
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: NodeFolders.join(NodeFolders.defaultPrefix(accountHome: home), "current")) {
+            let last = (target as NSString).lastPathComponent
+            if NodeUnit.isCommit(last) { facts.currentBuild = last }
+        }
+        // The node's launch agent file, when it is exactly what `start` writes for the build the `installs` record names
+        // last (the security review's I2: not any build of the folder).
+        let plist = NodeAgent.path(home: home)
+        if let data = small(plist, limit: 64 << 10), let last = facts.lastInstall?.commit {
+            let prefix = NodeFolders.defaultPrefix(accountHome: home), dataRoot = NodeFolders.nodeRoot(accountHome: home)
+            facts.plistIsStarts = [last].first { commit in
+                [true, false].contains { atLogin in
+                    guard case .success(let job) = NodeAgent.Job.node(prefix: prefix, commit: commit, home: home, dataRoot: dataRoot, atLogin: atLogin) else { return false }
+                    return NodeAgent.check(data, job: job) == nil
+                }
+            }
+        }
+        facts.unknownStartup = StartupShortcuts.report().compactMap { line in
+            guard line.hasPrefix("unknown: ") else { return nil }
+            let fields = line.dropFirst("unknown: ".count).components(separatedBy: " | ")
+            return fields.count > 1 ? fields[1] : nil
+        }
+        return facts
+    }
+}
+
+extension HeldWhat {
+    /// A regular file's bytes, at most `limit` (a description only: anything else reads as nothing).
+    static func small(_ path: String, limit: Int) -> Data? {
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= limit,
+              let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: limit)
+    }
+}
+
+private extension String {
+    /// A home-relative path as the seal names it ("~/…").
+    var withHome: String { "~/" + self }
+}

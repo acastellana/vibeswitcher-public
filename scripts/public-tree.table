@@ -1,0 +1,105 @@
+# What the public repository's tree must not hold: read by scripts/public-tree.sh (which writes a public tree from a
+# commit) and by PublicTreeLintTests (which fails when a file holds one). Sources/VibeCore/PublicTree.swift has the
+# format. This file is public: a private value is named by a generic pattern or by its salted hash
+# (PublicTree.hash(word): SHA-256 of "vibeswitcher-public-tree:" + the word in lower case), never in clear. A hash of
+# a short word stops a reader and a search engine, not someone guessing candidates.
+#
+# The user's calls (2026-12-03: "All five defaults are fine"). Each is one line; the alternative is the other value.
+call	license-holder	keep
+# license-holder: keep | login (the copyright line names the GitHub login)
+call	employer-name	keep
+# employer-name: keep | replace (the wallet chain list and docs name a neutral chain; a behaviour change)
+call	wallet-docs	keep
+# wallet-docs: keep | remove (the wallet protocol docs, docs/protocol/, leave the public tree)
+call	server-ci-scripts	keep
+# server-ci-scripts: keep | remove (scripts/ci/server/, how the CI account is confined)
+call	explainer-video	remove
+# explainer-video: remove | keep (docs/video/, a narrated explainer and its voice files)
+
+# WHEN	ACTION	KIND	…
+# K1 the lead's records, and the reports that map where private facts are
+-	drop	lead-records	docs/lead/
+-	drop	lead-records	docs/lead-v2/
+-	drop	reports	REPORT-*.md
+-	drop	reports	RUNBOOK-*.md
+-	drop	reports	SETUP-*.md
+# K5 the runbooks of one machine: its make-up, posture and keyboard sessions
+-	drop	machine-runbook	docs/process/v2-server-runbook.md
+-	drop	machine-runbook	docs/process/v2-server-ci.md
+-	drop	machine-runbook	docs/process/v2-mac-keyboard-session.md
+-	drop	machine-runbook	docs/process/v2-mac-switch-on.md
+server-ci-scripts=remove	drop	machine-runbook	scripts/ci/server/
+# K16 screenshots, recordings and captures that aren't needed to build, test or show the product
+-	drop	media	docs/eval/**.png
+-	drop	media	docs/eval/runtime-data/
+-	drop	media	WebApp/shots/
+explainer-video=remove	drop	media	docs/video/
+wallet-docs=remove	drop	wallet-docs	docs/protocol/
+# K3 the copyright line (license-holder=keep: the file is copied as it is)
+license-holder=keep	keep	licence	LICENSE
+license-holder=login	regex	licence	(Copyright \(c\) [0-9]{4}) [^\n]+	$1 acastellana	LICENSE
+# K2 an account name in a home path: any but the neutral ones the tests use
+-	regex	home-account	(/Users/|/home/)(?!(?i:bench|bench-defaults|u|u2|me|someone|someoneelse|x|dev|a|al|alb|acct|you|vsci|jane|nobody|user|sandbox|other|another|runner|test|shared|library|example-site|elsewhere|o|desktop\.ini)(?![A-Za-z0-9._-]))[A-Za-z0-9][A-Za-z0-9._-]*	$1user
+# A Mac's default name, "<First name>s-MacBook-Pro"
+-	regex	machine-name	\b[A-Z][a-z]+s-(MacBook-Pro|MacBook-Air|MacBook|iMac|Mac-mini|Mac-Studio)\b	My-$1
+# K7 tailnet addresses: one that could be real becomes 100.64.C.D (the range's start, the last two parts kept so
+# two addresses stay two); the range's edges and MagicDNS (100.100.100.100) stay
+-	regex	tailnet-address	\b100\.(?!100\.100\.100\b|127\.255\.255\b)(6[5-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.([0-9]{1,3})\.([0-9]{1,3})\b	100.64.$2.$3
+-	regex	tailnet-address	(?i)\bfd7a:115c:a1e0::(?!1\b|a:)[0-9a-f]{1,4}:([0-9a-f]{1,4})\b	fd7a:115c:a1e0::a:$1
+# K10 RecordLint's list of the user's other projects holds them as halves in clear; the public tree gets neutral
+# stand-ins (the hashes below keep finding the real names), and PrivateNamesLint's check that docs/lead exists reads
+# README.md instead
+-	regex	other-projects	(privateNames: \[\(String, String\)\] = )\[[^\n]*\]	$1[("example", "privateone"), ("example", "privatetwo")]	Sources/VibeCore/RecordLint.swift
+-	regex	lead-records	files\.contains\("docs/lead/progress\.md"\)	files.contains("README.md")	Tests/VibeCoreTests/PrivateNamesLintTests.swift
+# K13 an email address on a domain that isn't an example's, a service's or a noreply one: never replaced, the scrub fails
+-	flag	email	(?i)(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@(?!(?:[A-Za-z0-9-]+\.)*(?:example\.com|example\.org|example\.net|example|invalid|test|localhost|anthropic\.com|users\.noreply\.github\.com|github\.com|gitlab\.com|else\.com|db\.internal|[0-9]+\.service)\b)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b
+# K2, K3 the account and the user's names
+-	word	account-name	35010e477033345161ed24279684385878cdeb0a6bf0046584a5ffc46e2b6635	user
+-	word	account-name	f64ece96d66bfde29722040edcd4ca3ca783966b283968b91396bbe05c275747	users
+-	word	account-name	0a5bd11c627d4385d8137498a92bf08ca12333bada97f0210bce3b852a5e9f42	user
+-	word	person-name	eb7ee6d4aa7ae2e1cfe31bd7651c24f2f67febb8fb9aed2179d074c65589d8e6	surname
+-	word	person-name	c9080976ee0ee00bdc8a82a16fecec2b0a22f3cfb029822ae7bb4bd59bdebf77	someone
+# K4 the Linux server's name
+-	word	machine-name	8e7957aaff74b053471d18b5b7caf5fa27b3ee98dc935dbcd38fc7a5aff96844	linuxhost
+-	word	machine-name	14f8a4148efe14667fa009d6408157623e1b5a788333d3db8205097f7213e5db	linuxhosts
+# K8 the employer: its internal plugin organisation always; its name when employer-name=replace
+-	word	plugin-org	24fbedb392215baa476bc889a951c1d321f32c02fae1136d2e1b469e5454ef6f	acmelabs
+-	word	plugin-org	77e0a33029598bac433d7ac3cdaedd5fcaf7bebdc69ef28e13c02f27e82e2695	acmelabscom
+employer-name=replace	word	employer-name	26599265c0d20265d5094e0beab26312330e8bf513ebf94ab588bc16a85dec99	acme
+# K9 the hardware signer's brand, and its setup's two-word name (in any case: LoopPassageTests asks for a peer so)
+-	word	hw-signer	ef1252786d64fafd42b3ab7cd3f0787790265ae11dcf5558f4cb6f7fd202ded5	signer
+-	word	hw-signer	e9bf7324970a0a33656a0736de792d6911ab985247426b3f46bb16c9be092c27	signing Mac
+# K10, K11 the user's other projects and own domain (stand-ins as PrivateNamesLint's: project-b, project-c)
+-	word	other-projects	bdf2dbb2d436fee6fab77505f806f4d9914d8baa0c93b8747bf14679aac28489	project-b
+-	word	other-projects	e8f79e1ec9cd248d0d4f15a30a237751a2c610dbe2608f0986d53bdb9f1253ed	project-c
+-	word	other-projects	1c75c1efd185ab943bf9e2d53f9285f8321c169149d90d0a569d12f945858b32	project-d
+-	word	other-projects	478ae33ea86c49d2cc1b8ae328ea6524ea2a2d8c611a0b3b5d1e06abfe571646	project-e
+-	word	other-projects	3384cdd78f4673fa1bd07a5b557c9098761fd90efe6bd2d367a3ccbec681f502	project-f
+-	word	other-projects	8527ec35043e9ab3243d7aa43c9eb31a11dbc6a6d8e5d68679705ec7a3b05ffb	project-g
+-	word	user-domain	367045faf25ed06a8e4c890ba29431e700fd4bea7e9f054e797b581d91dbb0e3	example
+# What the rows above leave behind in the files kept: a test that reads a dropped file or a replaced name, and a name
+# written encoded (the lint reads hex and base64 forms of every word above: a word found so is never replaced, the
+# scrub fails on it, and it needs a row here). Each matches by shape, so this file names nothing.
+# K1 AGENTS.md names docs/lead/ (dropped above), and ProjectMapTests checks every path it names: the line names none
+-	regex	lead-records	`docs/lead/` is the lead's record: only the lead edits it\.	The lead's records are kept outside the repository: only the lead edits them.	AGENTS.md
+# K10 LeadWallTests refuses a private name built from two halves in clear: the public test builds the first stand-in
+# RecordLint's line above leaves (the same check, and the halves leave the tree)
+-	regex	other-projects	(let name = )"[A-Za-z]+" \+ "[A-Za-z]+"	$1RecordLint.privateNames[0].0 + RecordLint.privateNames[0].1	Tests/VibeCoreTests/LeadWallTests.swift
+# K1 (v2) TwoNodesRunbookTests reads RUNBOOK-two-nodes-live.md, which leaves with the reports above, so the suite leaves
+# too (it checks that runbook against the code; the public tree has no runbook to check), and CI's test map, whose
+# selectors must each name a suite (CITestMapLintTests), stops naming it
+-	drop	reports	Tests/VibeNodeTests/TwoNodesRunbookTests.swift
+-	regex	reports	([A-Za-z]) VibeNodeTests\.TwoNodesRunbookTests\b	$1	scripts/ci/test-map.txt
+# K4 (v2) TwoNodeTranscriptTests: its vector's origin holds the hub's name (replaced above), and the expected bytes and
+# their SHA-256 hold it hex-encoded. Both become the stand-in origin's, https://linuxhost.tail1234.ts.net:47832 (each
+# field a big-endian UInt32 length and its bytes, as the test computes them apart from the code)
+-	regex	machine-name	(static let expected = )"[0-9a-f]{64,}"	$1"000000197669626573776974636865722d74776f2d6e6f6465732d7631000000046c696e6b0000002768747470733a2f2f6c696e7578686f73742e7461696c313233342e74732e6e65743a343738333200000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000005ba0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aa0000005bb0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9ba000000106e4d6163537461626c6531434e54524c000000106e4c696e537461626c6532434e54524c"	Tests/VibeCoreTests/TwoNodeTranscriptTests.swift
+-	regex	machine-name	(BuildInfo\.sha256\(of: transcript\) == )"[0-9a-f]{64}"	$1"d64f2748ff143ec9ce736466186a055610f62902fa5673a318e6e348c600d964"	Tests/VibeCoreTests/TwoNodeTranscriptTests.swift
+
+# K17 a generated file of encoded embeds: v2's WebAssets.generated.swift holds every web file as base64, one line of 76
+# letters and digits after another, so a 3-letter word turns up in one by chance. Its embed lines (whole lines of
+# base64 and nothing else) are not read as plain words; their DECODED bytes are, as in any encoded text. It cannot hide
+# a leak: the embeds are made from the web files, which are scrubbed and linted in plain text themselves, the decoded
+# bytes of each embed line are checked, and every other line of this file and every line of every other file is read
+# as on any file.
+-	encoded	embed	Sources/VibeNode/Web/WebAssets.generated.swift

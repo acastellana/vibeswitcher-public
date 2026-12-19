@@ -1,0 +1,10 @@
+# VibeSwitcher's endpoint guard (the two-nodes design, "A backend the user's account can't take"): one pass, as root.
+# Installed by the setup line only from the bytes the user compared with the Mac's `vibeswitcher nodes helper-digest`.
+[Unit]
+Description=VibeSwitcher: the endpoint's guard (withdraws the Serve mapping when custody of 127.0.0.1:847 isn't sure)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -S /usr/local/libexec/vibeswitcher-endpoint-guard
+# A pass that hangs is killed; the timer starts the next.
+TimeoutStartSec=60

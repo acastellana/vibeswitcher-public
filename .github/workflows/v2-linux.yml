@@ -1,0 +1,224 @@
+name: v2 linux
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v2-linux-${{ github.ref == 'refs/heads/v2' && github.run_id || github.ref }}
+  cancel-in-progress: true
+env:
+  # The compiler driver compares a file's bytes, not only its time, before it recompiles it: a checkout gives every file
+  # a new time, and a build restored from the cache (scripts/ci/build-cache.sh) is then rebuilt only where bytes changed.
+  VS_SWIFT_EXTRA_OPTIONS: -Xswiftc -enable-incremental-file-hashing
+jobs:
+  platform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the workflows
+        run: bash scripts/ci/check-workflows.sh
+      - name: Swift, the version in .swift-version
+        run: |
+          wanted=$(cat .swift-version)
+          if swift --version 2>&1 | grep -q "Swift version $wanted "; then
+            echo "the image's Swift is $wanted"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y gnupg2 libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://download.swift.org/swiftly/linux/swiftly-1.2.0-x86_64.tar.gz
+          echo "0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3  swiftly-1.2.0-x86_64.tar.gz" | sha256sum -c -
+          tar zxf swiftly-1.2.0-x86_64.tar.gz
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "$HOME/.local/share/swiftly/env.sh"
+          swiftly install --use --assume-yes "$wanted"
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          # swiftly's `swift` reads its own folder from these, not from HOME: scripts/test.sh runs on a scratch HOME,
+          # and without them a runner whose image lacks this Swift ran no Swift test (v2 linux, platform, 1e377af0).
+          echo "SWIFTLY_HOME_DIR=$HOME/.local/share/swiftly" >> "$GITHUB_ENV"
+          echo "SWIFTLY_BIN_DIR=$HOME/.local/share/swiftly/bin" >> "$GITHUB_ENV"
+          echo "SWIFTLY_TOOLCHAINS_DIR=$HOME/.local/share/swiftly/toolchains" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key linux >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/test.sh --filter 'VibePlatformTests'
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      # Every shard runs to its end, so a failure in one doesn't hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the workflows
+        run: bash scripts/ci/check-workflows.sh
+      - name: Swift, the version in .swift-version
+        run: |
+          wanted=$(cat .swift-version)
+          if swift --version 2>&1 | grep -q "Swift version $wanted "; then
+            echo "the image's Swift is $wanted"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y gnupg2 libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://download.swift.org/swiftly/linux/swiftly-1.2.0-x86_64.tar.gz
+          echo "0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3  swiftly-1.2.0-x86_64.tar.gz" | sha256sum -c -
+          tar zxf swiftly-1.2.0-x86_64.tar.gz
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "$HOME/.local/share/swiftly/env.sh"
+          swiftly install --use --assume-yes "$wanted"
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          # swiftly's `swift` reads its own folder from these, not from HOME: scripts/test.sh runs on a scratch HOME,
+          # and without them a runner whose image lacks this Swift ran no Swift test (v2 linux, platform, 1e377af0).
+          echo "SWIFTLY_HOME_DIR=$HOME/.local/share/swiftly" >> "$GITHUB_ENV"
+          echo "SWIFTLY_BIN_DIR=$HOME/.local/share/swiftly/bin" >> "$GITHUB_ENV"
+          echo "SWIFTLY_TOOLCHAINS_DIR=$HOME/.local/share/swiftly/toolchains" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key linux >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        # Without the browser page checks, which have a job of their own (`pages`): with them, four tests at once on the
+        # runner's four cores starved a scratch host now and then into a 60 s wait (2026-11-26 and 27), and three at
+        # once cost 40 to 55 % more time without stopping it (docs/process/v2-flaky-tests.md, "Under load on the runner").
+        run: bash scripts/ci/core-shard.sh linux "$SHARD" 4
+      - name: Whether to keep the build
+        id: cache-keep
+        if: success() || failure()
+        run: bash scripts/ci/build-cache.sh keep >> "$GITHUB_OUTPUT"
+      - name: Keep the build
+        # Shard 1 of core alone keeps it, for the branch's next runs, whether or not its tests passed.
+        if: (success() || failure()) && steps.cache-keep.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+  pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the workflows
+        run: bash scripts/ci/check-workflows.sh
+      - name: Swift, the version in .swift-version
+        run: |
+          wanted=$(cat .swift-version)
+          if swift --version 2>&1 | grep -q "Swift version $wanted "; then
+            echo "the image's Swift is $wanted"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y gnupg2 libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://download.swift.org/swiftly/linux/swiftly-1.2.0-x86_64.tar.gz
+          echo "0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3  swiftly-1.2.0-x86_64.tar.gz" | sha256sum -c -
+          tar zxf swiftly-1.2.0-x86_64.tar.gz
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "$HOME/.local/share/swiftly/env.sh"
+          swiftly install --use --assume-yes "$wanted"
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          # swiftly's `swift` reads its own folder from these, not from HOME: scripts/test.sh runs on a scratch HOME,
+          # and without them a runner whose image lacks this Swift ran no Swift test (v2 linux, platform, 1e377af0).
+          echo "SWIFTLY_HOME_DIR=$HOME/.local/share/swiftly" >> "$GITHUB_ENV"
+          echo "SWIFTLY_BIN_DIR=$HOME/.local/share/swiftly/bin" >> "$GITHUB_ENV"
+          echo "SWIFTLY_TOOLCHAINS_DIR=$HOME/.local/share/swiftly/toolchains" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          swift --version
+          bash scripts/ci/check-versions.sh swift node chrome
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key linux >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        # The browser page checks (PageCheckTests, PasskeyPageCheckTests, ActingPageCheckTests, RealPageCheckTests:
+        # Chrome and a scratch node each), apart from core's scratch nodes since 2026-11-27.
+        run: bash scripts/test.sh --filter 'PageCheckTests'
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the workflows
+        run: bash scripts/ci/check-workflows.sh
+      - name: Swift, the version in .swift-version
+        run: |
+          wanted=$(cat .swift-version)
+          if swift --version 2>&1 | grep -q "Swift version $wanted "; then
+            echo "the image's Swift is $wanted"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y gnupg2 libcurl4-openssl-dev libssl-dev libsqlite3-dev libxml2-dev libz3-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://download.swift.org/swiftly/linux/swiftly-1.2.0-x86_64.tar.gz
+          echo "0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3  swiftly-1.2.0-x86_64.tar.gz" | sha256sum -c -
+          tar zxf swiftly-1.2.0-x86_64.tar.gz
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "$HOME/.local/share/swiftly/env.sh"
+          swiftly install --use --assume-yes "$wanted"
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          # swiftly's `swift` reads its own folder from these, not from HOME: scripts/test.sh runs on a scratch HOME,
+          # and without them a runner whose image lacks this Swift ran no Swift test (v2 linux, platform, 1e377af0).
+          echo "SWIFTLY_HOME_DIR=$HOME/.local/share/swiftly" >> "$GITHUB_ENV"
+          echo "SWIFTLY_BIN_DIR=$HOME/.local/share/swiftly/bin" >> "$GITHUB_ENV"
+          echo "SWIFTLY_TOOLCHAINS_DIR=$HOME/.local/share/swiftly/toolchains" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          swift --version
+          bash scripts/ci/check-versions.sh swift node
+      - name: The build's cache key
+        id: cache-key
+        run: bash scripts/ci/build-cache.sh key linux >> "$GITHUB_OUTPUT"
+      - name: The build, from the cache
+        # SwiftPM's build of an earlier run of this branch (scripts/ci/build-cache.sh says what it can and can't do).
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.restore }}
+      - name: Tests
+        run: bash scripts/test.sh --filter 'VibeHostTests'

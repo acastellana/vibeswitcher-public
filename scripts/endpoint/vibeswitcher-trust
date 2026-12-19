@@ -1,0 +1,579 @@
+#!/usr/bin/python3 -IS
+"""vibeswitcher-trust: the one program that changes a Linux node's trust file (the two-node design, "The pins" and
+"The root helper": docs/superpowers/specs/2026-12-01-v2-two-nodes.md).
+
+Run by root through sudo, from /usr/local/libexec, by the system's own /usr/bin/python3 -I -S (standard library only):
+
+    sudo -k /usr/local/libexec/vibeswitcher-trust --add 'node <64 hex> <stable id> <name>' --from 3
+    sudo -k /usr/local/libexec/vibeswitcher-trust --remove <stable id> --from 3
+    sudo -k /usr/local/libexec/vibeswitcher-trust --reads on|off --from 3
+    sudo -k /usr/local/libexec/vibeswitcher-trust --block <stable id> --from 3
+    sudo -k /usr/local/libexec/vibeswitcher-trust --unblock <stable id> --from 3
+
+Its input is its arguments and sudo's SUDO_UID, nothing else: no file of the user's is read, no environment variable
+chooses a path. It edits /etc/vibeswitcher/<uid>/trust, whole, under a generation: the file must be at exactly --from,
+and the new one is --from + 1. Before it writes it shows, on the terminal, the exact bytes of the new file and their
+SHA-256, and writes only on `yes`. After writing it prints one line and ends: it runs nothing.
+
+The file, canonical (at most 4096 bytes, printable ASCII, single spaces, each line ended by a newline, in this order):
+
+    vibeswitcher-trust 1
+    generation <n>
+    owner <Tailscale's numeric user id> <login>
+    reads on|off
+    peer <64 lowercase hex: SHA-256 of the peer's SPKI> <stable id> <MagicDNS name>     0 to 4
+    block <stable id>                                                                  0 to 64
+    hint-folded <n>                                                                    last, only when above 0
+
+At every write it also folds the endpoint's turned-off hint (reader closures made since the last write, numbered by
+the endpoint's durable counter) into the proposal: `reads off` for an `off` or an `overflow`, a `block` line for a
+device, only for entries numbered above the file's committed `hint-folded`, which then becomes the highest number
+read and never decreases. It never writes the hint: the endpoint prunes it after its reload.
+
+A test runs these same bytes with other values in CONFIG (Tests/Tools/endpoint-tool-harness.py); in production CONFIG
+is what is written here.
+"""
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+
+CONFIG = {
+    # The top of the folder chain: etc/vibeswitcher/<uid>/ below it.
+    "base": "/",
+    # The uid this program runs as and that owns every folder and file it trusts.
+    "root_uid": 0,
+    # The root-owned tailscale whose `status --json` names the owner at first creation, and its deadline in seconds.
+    "tailscale": "/usr/bin/tailscale",
+    "tailscale_wait": 5,
+    # The endpoint's turned-off hint (the endpoint's file: read, never written).
+    "hint": "/var/lib/vibeswitcher-endpoint/serve-closed",
+    # Where the proposal is shown and the answer read.
+    "tty_in": "/dev/tty",
+    "tty_out": "/dev/tty",
+    # Seconds to wait for another change's lock.
+    "lock_wait": 10,
+    # None: sudo's SUDO_UID.
+    "sudo_uid": None,
+}
+
+NAME = "vibeswitcher-trust"
+HEADER = "vibeswitcher-trust 1"
+MOST_BYTES = 4096
+MOST_PEERS = 4
+MOST_BLOCKS = 64
+MOST_HINT_BYTES = 64 * 1024
+MOST_NUMBER = 2 ** 63 - 1
+# Bytes kept free when a fold adds a block line: the line's own words, a longer generation, the hint-folded line.
+FOLD_ROOM = 80
+
+KEY = re.compile(r"[0-9a-f]{64}")
+STABLE_ID = re.compile(r"[A-Za-z0-9]{4,40}")
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+NUMBER = re.compile(r"0|[1-9][0-9]{0,18}")
+OWNER_ID = re.compile(r"[1-9][0-9]{0,18}")
+LOGIN = re.compile(r"[\x21-\x7e]{1,254}")
+UID = re.compile(r"[1-9][0-9]{0,9}")
+
+DISCLOSURE = (
+    "Pinning linuxhost sends it this Mac's session titles, first lines of waiting questions, relative project "
+    "folders, card titles and load. Any program of your account on linuxhost can read them, even with browser reads "
+    "off; once linuxhost's reads are on, so can programs on your devices that read linuxhost, including other "
+    "accounts on those devices. Blocking a device on the Mac doesn't block it on linuxhost. A secret typed into a "
+    "title can travel. Removing the pin stops future sends; it can't recall what was sent."
+)
+
+# What turning reads off or blocking a device does, and no more than that (the second review, round 5: withdrawal
+# can't recall delivered bytes).
+REVOCATION = (
+    "This ends the live stream and admits no new reads. It can't recall what was already delivered: a page already "
+    "open, or one a browser saved, keeps what it showed."
+)
+
+PROMPT = "Type yes to write it: "
+
+
+class Refused(Exception):
+    """Why nothing changed, in one line."""
+
+
+def is_name(text):
+    """A MagicDNS name: lowercase labels, at least three, ending .ts.net, at most 253 bytes, no trailing dot."""
+    if len(text) > 253 or not text.endswith(".ts.net"):
+        return False
+    labels = text.split(".")
+    return len(labels) >= 3 and all(LABEL.fullmatch(label) for label in labels)
+
+
+def number(text):
+    if not NUMBER.fullmatch(text) or int(text) > MOST_NUMBER:
+        raise Refused("not a number: %r" % text[:24])
+    return int(text)
+
+
+def peer_fields(words):
+    """The three fields of a node or peer line, checked against the grammar."""
+    if len(words) != 3 or not KEY.fullmatch(words[0]) or not STABLE_ID.fullmatch(words[1]) or not is_name(words[2]):
+        raise Refused("a node line is `node <64 lowercase hex> <stable id> <name ending .ts.net>`, single spaces")
+    return (words[0], words[1], words[2])
+
+
+def serialize(trust):
+    lines = [HEADER, "generation %d" % trust["generation"], "owner %s %s" % trust["owner"],
+             "reads %s" % ("on" if trust["reads"] else "off")]
+    lines += ["peer %s %s %s" % peer for peer in trust["peers"]]
+    lines += ["block %s" % block for block in trust["blocks"]]
+    if trust["folded"] > 0:
+        lines.append("hint-folded %d" % trust["folded"])
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def check(trust):
+    """The limits and the no-twice rules; raises Refused."""
+    if len(trust["peers"]) > MOST_PEERS:
+        raise Refused("at most %d peers" % MOST_PEERS)
+    if len(trust["blocks"]) > MOST_BLOCKS:
+        raise Refused("at most %d blocked devices" % MOST_BLOCKS)
+    for index in range(3):
+        column = [peer[index] for peer in trust["peers"]]
+        if len(set(column)) != len(column):
+            raise Refused("a key, stable id or name appears twice among the peers")
+    if len(set(trust["blocks"])) != len(trust["blocks"]):
+        raise Refused("a blocked device appears twice")
+
+
+def parse(data):
+    """The trust file's bytes as a table, or Refused: anything but the canonical form is malformed."""
+    if len(data) > MOST_BYTES:
+        raise Refused("larger than %d bytes" % MOST_BYTES)
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Refused("not ASCII")
+    if not text.endswith("\n"):
+        raise Refused("its last line has no newline")
+    lines = text[:-1].split("\n")
+    if len(lines) < 4 or lines[0] != HEADER:
+        raise Refused("not a `%s` file" % HEADER)
+    words = [line.split(" ") for line in lines]
+    if len(words[1]) != 2 or words[1][0] != "generation":
+        raise Refused("no generation line")
+    generation = number(words[1][1])
+    if generation < 1:
+        raise Refused("generation 0 is an absent file's alone")
+    if len(words[2]) != 3 or words[2][0] != "owner" or not OWNER_ID.fullmatch(words[2][1]) or int(words[2][1]) > MOST_NUMBER \
+            or not LOGIN.fullmatch(words[2][2]):
+        raise Refused("no owner line")
+    if lines[3] not in ("reads on", "reads off"):
+        raise Refused("no reads line")
+    trust = {"generation": generation, "owner": (words[2][1], words[2][2]), "reads": lines[3] == "reads on",
+             "peers": [], "blocks": [], "folded": 0}
+    for line in words[4:]:
+        if line[0] == "peer":
+            trust["peers"].append(peer_fields(line[1:]))
+        elif line[0] == "block" and len(line) == 2 and STABLE_ID.fullmatch(line[1]):
+            trust["blocks"].append(line[1])
+        elif line[0] == "hint-folded" and len(line) == 2:
+            trust["folded"] = number(line[1])
+        else:
+            raise Refused("a line it doesn't know")
+    check(trust)
+    # The order, the spacing and every spelling: only the bytes this program would write itself.
+    if serialize(trust) != data:
+        raise Refused("not in the canonical form")
+    return trust
+
+
+def rooted(fd, what, folder, private=False):
+    """Refused unless `fd` is root's alone: a folder or a regular file, owned by root, not writable by its group or
+    others (`private`: no access for them at all), with no access control list."""
+    info = os.fstat(fd)
+    if folder and not stat.S_ISDIR(info.st_mode):
+        raise Refused("%s isn't a folder" % what)
+    if not folder and not stat.S_ISREG(info.st_mode):
+        raise Refused("%s isn't a regular file" % what)
+    if info.st_uid != CONFIG["root_uid"]:
+        raise Refused("%s is owned by uid %d, not root" % (what, info.st_uid))
+    if info.st_mode & (0o077 if private else 0o022):
+        raise Refused("%s is open to others than root (mode %o)" % (what, stat.S_IMODE(info.st_mode)))
+    if hasattr(os, "listxattr"):
+        try:
+            names = os.listxattr(fd)
+        except OSError as error:
+            if error.errno not in (errno.ENOTSUP, errno.ENOSYS):
+                raise Refused("%s: its access control list can't be read" % what)
+            names = []
+        if "system.posix_acl_access" in names or "system.posix_acl_default" in names:
+            raise Refused("%s carries an access control list" % what)
+    return info
+
+
+def open_folder(uid):
+    """The descriptor of <base>/etc/vibeswitcher/<uid>, walked from `base` one name at a time, no link followed."""
+    walked = CONFIG["base"]
+    try:
+        held = os.open(walked, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        raise Refused("%s can't be opened (%s)" % (walked, error.strerror))
+    rooted(held, walked, folder=True)
+    for name in ("etc", "vibeswitcher", uid):
+        walked = walked.rstrip("/") + "/" + name
+        try:
+            following = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=held)
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                raise Refused("%s is missing: the endpoint's setup line makes it" % walked)
+            raise Refused("%s can't be opened, or is a link (%s)" % (walked, error.strerror))
+        os.close(held)
+        held = following
+        rooted(held, walked, folder=True)
+    return held, walked
+
+
+def take_lock(folder):
+    """The root-only lock file inside the folder, flocked, waiting `lock_wait` seconds at most."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        lock = os.open(".trust.lock", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+        os.fchmod(lock, 0o600)
+    except FileExistsError:
+        try:
+            lock = os.open(".trust.lock", flags, dir_fd=folder)
+        except OSError as error:
+            raise Refused("the lock file can't be opened, or is a link (%s)" % error.strerror)
+    except OSError as error:
+        raise Refused("the lock file can't be made (%s)" % error.strerror)
+    rooted(lock, "the lock file", folder=False, private=True)
+    deadline = time.monotonic() + float(CONFIG["lock_wait"])
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError as error:
+            if error.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EINTR):
+                raise Refused("the lock can't be taken (%s)" % error.strerror)
+        if time.monotonic() >= deadline:
+            raise Refused("another change holds the trust")
+        time.sleep(0.05)
+
+
+def read_trust(folder, path):
+    """The file's bytes; None only when it is absent."""
+    try:
+        fd = os.open("trust", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Refused("%s can't be opened, or is a link (%s)" % (path, error.strerror))
+    try:
+        info = rooted(fd, path, folder=False)
+        if info.st_size > MOST_BYTES:
+            raise Refused("%s is malformed (larger than %d bytes): it isn't edited" % (path, MOST_BYTES))
+        data = b""
+        while len(data) <= MOST_BYTES:
+            piece = os.read(fd, MOST_BYTES + 1 - len(data))
+            if not piece:
+                break
+            data += piece
+        return data
+    except OSError as error:
+        raise Refused("%s can't be read (%s)" % (path, error.strerror))
+    finally:
+        os.close(fd)
+
+
+def derive_owner():
+    """This machine's owner, asked as root of the root-owned tailscale: (numeric id, login), each as text."""
+    program = CONFIG["tailscale"]
+    unknown = Refused("this computer's Tailscale account can't be read from `%s status --json`, so the file has no owner to name" % program)
+    try:
+        info = os.lstat(program)
+    except OSError:
+        raise Refused("%s is missing: the owner is read from it alone" % program)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != CONFIG["root_uid"] or info.st_mode & 0o022:
+        raise Refused("%s is a link, or others than root can change it: it isn't run" % program)
+    try:
+        ran = subprocess.run([program, "status", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=float(CONFIG["tailscale_wait"]), close_fds=True,
+                             env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"})
+    except (OSError, subprocess.SubprocessError):
+        raise unknown
+    if ran.returncode != 0 or len(ran.stdout) > 16 * 1024 * 1024:
+        raise unknown
+    try:
+        status = json.loads(ran.stdout.decode("utf-8"))
+    except ValueError:
+        raise unknown
+    if not isinstance(status, dict) or status.get("BackendState") != "Running":
+        raise unknown
+    device, users = status.get("Self"), status.get("User")
+    if not isinstance(device, dict) or not isinstance(users, dict) or device.get("Tags") not in (None, []):
+        raise unknown
+    user = device.get("UserID")
+    if not isinstance(user, int) or isinstance(user, bool) or user <= 0:
+        raise unknown
+    profile = users.get(str(user))
+    login = profile.get("LoginName") if isinstance(profile, dict) else None
+    if not isinstance(login, str) or not OWNER_ID.fullmatch(str(user)) or int(str(user)) > MOST_NUMBER or not LOGIN.fullmatch(login):
+        raise unknown
+    return (str(user), login)
+
+
+def read_hint():
+    """The endpoint's hint: its entries as (number, kind, device), or None when it can't be read as one. An absent
+    file has none."""
+    try:
+        fd = os.open(CONFIG["hint"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= MOST_HINT_BYTES:
+            piece = os.read(fd, MOST_HINT_BYTES + 1 - len(data))
+            if not piece:
+                break
+            data += piece
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > MOST_HINT_BYTES:
+        return None
+    try:
+        hint = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return None
+
+    def whole(value):
+        return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MOST_NUMBER
+
+    if not isinstance(hint, dict) or set(hint) != {"version", "next", "entries"} or hint["version"] != 1:
+        return None
+    if isinstance(hint["version"], bool) or not whole(hint["next"]) or not isinstance(hint["entries"], list):
+        return None
+    entries = []
+    for entry in hint["entries"]:
+        if not isinstance(entry, dict) or len(entry) != 2 or not whole(entry.get("n")) or entry["n"] < 1:
+            return None
+        if entry.get("off") is True:
+            entries.append((entry["n"], "off", None))
+        elif entry.get("overflow") is True:
+            entries.append((entry["n"], "overflow", None))
+        elif isinstance(entry.get("device"), str) and STABLE_ID.fullmatch(entry["device"]):
+            entries.append((entry["n"], "device", entry["device"]))
+        else:
+            return None
+    return entries
+
+
+def fold(trust, entries):
+    """Folds the hint's entries above the committed watermark into `trust`; what it did, in words."""
+    said = []
+    if entries is None:
+        # Closing is the safe direction: it never fails, so a removal is never blocked.
+        if trust["reads"]:
+            trust["reads"] = False
+        said.append("the turned-off hint can't be read: folded as `reads off`, `hint-folded` unchanged")
+        return said
+    committed = trust["folded"]
+    for n, kind, device in sorted(entries):
+        if n <= committed:
+            continue
+        if kind == "device":
+            if device in trust["blocks"]:
+                said.append("%d: %s is already blocked" % (n, device))
+            elif len(trust["blocks"]) < MOST_BLOCKS and len(serialize(trust)) + len(device) + FOLD_ROOM <= MOST_BYTES:
+                trust["blocks"].append(device)
+                said.append("%d: block %s" % (n, device))
+            else:
+                # Folding never fails: past the file's bounds a device's closing closes all reads.
+                trust["reads"] = False
+                said.append("%d: no room for another blocked device (at most %d, in %d bytes), so %s is folded as `reads off`"
+                            % (n, MOST_BLOCKS, MOST_BYTES, device))
+        else:
+            trust["reads"] = False
+            said.append("%d: reads off (%s)" % (n, "turned off" if kind == "off" else "the hint overflowed: all reads closed"))
+    highest = max([n for n, _, _ in entries] + [committed])
+    if highest != committed:
+        trust["folded"] = highest
+        said.append("hint-folded %d (was %d)" % (highest, committed))
+    return said
+
+
+def apply(trust, operation, value, hint_read):
+    """The edit itself, after the fold."""
+    if operation == "--add":
+        trust["peers"].append(value)
+    elif operation == "--remove":
+        kept = [peer for peer in trust["peers"] if peer[1] != value]
+        if len(kept) == len(trust["peers"]):
+            raise Refused("no peer has the stable id %s" % value)
+        trust["peers"] = kept
+    elif operation == "--reads":
+        if value == "on" and not hint_read:
+            raise Refused("the turned-off hint can't be read, so reads stay off (the endpoint's setup line resets its state)")
+        trust["reads"] = value == "on"
+    elif operation == "--block":
+        if value in trust["blocks"]:
+            raise Refused("%s is already blocked" % value)
+        trust["blocks"].append(value)
+    elif operation == "--unblock":
+        if value not in trust["blocks"]:
+            raise Refused("%s isn't blocked" % value)
+        trust["blocks"].remove(value)
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def ask(proposal):
+    """Shows the proposal on the terminal and reads the answer: True only for exactly `yes`."""
+    same = CONFIG["tty_in"] == CONFIG["tty_out"]
+    try:
+        if same:
+            out = os.open(CONFIG["tty_out"], os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+        else:
+            out = os.open(CONFIG["tty_out"], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOCTTY | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise Refused("no terminal to show the change on (%s)" % error.strerror)
+    try:
+        write_all(out, proposal)
+        # Opened only now: a test's pipe is answered after the proposal is there to read.
+        source = out if same else os.open(CONFIG["tty_in"], os.O_RDONLY | os.O_NOCTTY | os.O_CLOEXEC)
+        try:
+            answer = b""
+            while len(answer) < 16 and not answer.endswith(b"\n"):
+                piece = os.read(source, 1)
+                if not piece:
+                    break
+                answer += piece
+        finally:
+            if source != out:
+                os.close(source)
+    except OSError as error:
+        raise Refused("the terminal can't be read (%s)" % error.strerror)
+    finally:
+        os.close(out)
+    return answer in (b"yes\n", b"yes")
+
+
+def arguments(argv):
+    """(operation, value, from): the grammar checked before anything is opened."""
+    usage = Refused("usage: %s --add '<node line>' | --remove <stable id> | --reads on|off | --block <stable id> | "
+                    "--unblock <stable id>, then --from <generation>" % NAME)
+    if len(argv) != 4 or argv[2] != "--from" or not NUMBER.fullmatch(argv[3]) or int(argv[3]) >= MOST_NUMBER:
+        raise usage
+    operation, value, start = argv[0], argv[1], int(argv[3])
+    if operation == "--add":
+        words = value.split(" ")
+        if words[0] != "node":
+            raise Refused("--add takes the line `nodes show` prints: `node <64 lowercase hex> <stable id> <name>`")
+        value = peer_fields(words[1:])
+    elif operation in ("--remove", "--block", "--unblock"):
+        if not STABLE_ID.fullmatch(value):
+            raise Refused("a stable id is 4 to 40 letters and digits")
+    elif operation == "--reads":
+        if value not in ("on", "off"):
+            raise Refused("--reads takes on or off")
+    else:
+        raise usage
+    return operation, value, start
+
+
+def change(argv):
+    """One change, whole. Returns the line said once it is written."""
+    if os.geteuid() != CONFIG["root_uid"]:
+        raise Refused("run it with sudo: only root changes the trust")
+    uid = CONFIG["sudo_uid"] if CONFIG["sudo_uid"] is not None else os.environ.get("SUDO_UID", "")
+    if not isinstance(uid, str) or not UID.fullmatch(uid):
+        raise Refused("run it with sudo from your own account (SUDO_UID names whose trust this is)")
+    operation, value, start = arguments(argv)
+    folder, folder_path = open_folder(uid)
+    path = folder_path + "/trust"
+    take_lock(folder)
+
+    data = read_trust(folder, path)
+    if data is None:
+        if start != 0:
+            raise Refused("%s is absent (generation 0), not at generation %d" % (path, start))
+        trust = {"generation": 0, "owner": derive_owner(), "reads": False, "peers": [], "blocks": [], "folded": 0}
+    else:
+        try:
+            trust = parse(data)
+        except Refused as why:
+            raise Refused("%s is malformed (%s): it isn't edited" % (path, why))
+        if trust["generation"] != start:
+            raise Refused("%s is at generation %d, not %d" % (path, trust["generation"], start))
+
+    entries = read_hint()
+    folded = fold(trust, entries)
+    apply(trust, operation, value, entries is not None)
+    trust["generation"] = start + 1
+    check(trust)
+    new = serialize(trust)
+    if len(new) > MOST_BYTES:
+        raise Refused("the new file would pass %d bytes" % MOST_BYTES)
+    if parse(new) != trust:
+        raise Refused("the new file doesn't read back as it was built")
+    digest = hashlib.sha256(new).hexdigest()
+
+    shown = ["%s: %s, generation %d -> %d" % (NAME, path, start, start + 1)]
+    if folded:
+        shown.append("folded from the turned-off hint:")
+        shown += ["  " + line for line in folded]
+    shown.append("----- the new file, exactly -----")
+    proposal = ("\n".join(shown) + "\n").encode("utf-8", "replace") + new + ("----- end (%d bytes) -----\nsha256 %s\n" % (len(new), digest)).encode("ascii")
+    if operation == "--add" or (operation == "--reads" and value == "on"):
+        proposal += ("\n" + DISCLOSURE + "\n").encode("ascii")
+    if operation == "--block" or (operation == "--reads" and value == "off"):
+        proposal += ("\n" + REVOCATION + "\n").encode("ascii")
+    proposal += ("\n" + PROMPT).encode("ascii")
+    if not ask(proposal):
+        raise Refused("not `yes`")
+
+    temporary = ".trust.new"
+    try:
+        os.unlink(temporary, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=folder)
+    try:
+        os.fchmod(fd, 0o644)
+        write_all(fd, new)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(temporary, "trust", src_dir_fd=folder, dst_dir_fd=folder)
+    os.fsync(folder)
+    return "written: generation %d, %s" % (start + 1, digest)
+
+
+def main(argv):
+    try:
+        said = change(argv)
+    except Refused as why:
+        sys.stderr.write("%s: %s: nothing changed\n" % (NAME, why))
+        return 1
+    except OSError as error:
+        sys.stderr.write("%s: %s: check the file before another change\n" % (NAME, error))
+        return 1
+    # The last thing it does: nothing runs after the write.
+    sys.stdout.write(said + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

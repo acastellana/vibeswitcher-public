@@ -1,0 +1,27 @@
+# VibeSwitcher's endpoint: linuxhost's end of the two-node link, under its own no-login account (the two-nodes design,
+# "Linuxhost's end"). It gets the listener from vibeswitcher-endpoint.socket at exec and never exits on input.
+# Rendered by vibeswitcher-endpoint-update from the verified commit: the owner's uid and the https origin's port.
+[Unit]
+Description=VibeSwitcher: the endpoint of uid @UID@
+Requires=vibeswitcher-endpoint.socket
+After=vibeswitcher-endpoint.socket
+# Never start-limited: a limit hit on the service would put its socket unit into its failed state and free the port.
+StartLimitIntervalSec=0
+
+[Service]
+User=vs-endpoint
+Group=vs-endpoint
+ExecStart=/usr/local/libexec/vibeswitcher-endpoint
+Environment=VS_OWNER_UID=@UID@
+Environment=VS_ORIGIN_PORT=@PORT@
+StateDirectory=vibeswitcher-endpoint
+StateDirectoryMode=0700
+RuntimeDirectory=vibeswitcher-endpoint
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

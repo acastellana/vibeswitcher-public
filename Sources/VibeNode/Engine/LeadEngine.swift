@@ -1,0 +1,432 @@
+import Foundation
+import VibeCore
+
+/// The node's lead engine (the engine plan's E4 on; rebuilt from the non-UI duties of the app's `LeadController`): its
+/// queues, its stores and their wiring. It runs on one serial queue (`queue`, the link's: EN-D1) and does its blocking
+/// reads (boards, git, the vault) elsewhere: the boards on `reads` (`BoardReads`, in the order asked, as the app's
+/// `LeadReads`), git and the vault's calls on a utility queue. Every root it takes is a parameter, never this process's
+/// `VibePaths.root` (one root per test).
+///
+/// E4 gives it starting a lead (`startLead`, in `LeadStart.swift`) and the lead store; E5 delivery to the lead the vault
+/// binds, held messages at rest (`engine.json`) and waking the lead (`Delivery.swift`, `Wake.swift`, `EngineState.swift`);
+/// E6 cards and answers; E7 the refresh every 3 s on its clock, the witness and the room watch (`Refresh.swift`,
+/// `Witness.swift`, `RoomWatch.swift`); E8 restarts (`Restarts.swift`: the server's start binds the running leads again
+/// and tells them which questions the user no longer sees; a host restart says the team is gone).
+public final class LeadEngine: @unchecked Sendable {
+    public let root: URL
+    /// The build's folder: the lead's tool server is `<nodeRoot>/bin/vibeswitcher-mcp` (S9), never derived from this
+    /// process's own image. Nil: no lead can start.
+    public let nodeRoot: URL?
+    /// The build this node runs (`Options.runningBuild`, else its build folder's record), nil where neither says.
+    let runningBuild: String?
+    public let link: HostLink
+    public let clock: NodeClock?
+    public let sessions: NodeSessions?
+    /// The engine's queue: the link's.
+    public let queue: DispatchQueue
+    /// Where the boards are read and written, in order.
+    public let reads: BoardReads
+    /// Where git and the vault are asked: never `queue`.
+    let work = DispatchQueue(label: "vibenode.lead-engine.work", qos: .userInitiated, attributes: .concurrent)
+    public let leads = LeadStore()
+    let options: Options
+    /// The lead claims it takes and holds (`Options.claims`); nil where there are none (Linux).
+    let claims: LeadClaims?
+    let preflight: NodePreflight
+    let note: (String) -> Void
+    /// Where an errand's lines go (the server's `sayPrivately`): the log alone, never the health digest `status` shows.
+    public var privateNote: ((String) -> Void)?
+    /// Each board looked at for the lead it names, on the thread that looks (for tests): every look is on `reads`.
+    public var boardLooked: (String) -> Void = { _ in } {
+        didSet {
+            let looked = boardLooked
+            reads.async { files in files.names.looked = looked }
+        }
+    }
+    /// Each spawn request the engine makes, before it goes (for tests). On `queue`.
+    public var spawning: (SpawnRequest) -> Void = { _ in }
+    /// Each look at what a start needs (`NodePreflight.check`), on the thread that looks (for tests). Set on `queue`
+    /// before the start is asked.
+    public var preflightLooked: () -> Void = {}
+
+    // On `queue`.
+    /// Starts asked for before the host said which sessions run, by root, each as asked: decided once it has (the
+    /// app's `pendingStarts`; `startPending`).
+    var pendingStarts: [String: (program: String, starts: [PendingStart])] = [:]
+    /// Roots whose start is under way: the first request, then each that joined it (with what it asked, which
+    /// `finish` takes up once the first is over).
+    var starting: [String: [JoinedStart]] = [:]
+    /// `stop` is under way: no start goes on.
+    public internal(set) var stopping = false
+    /// The Claude Code each lead was started with, by root (`leadProgramNotices`).
+    var leadPrograms: [String: String] = [:]
+    /// The session each root's board named at the last look.
+    var holders: [String: UUID] = [:]
+    private var watch: Subscription?
+
+    // Delivery and wake (E5), on `queue`.
+    /// Whether an agent runs on its terminal: the lead the board names gets nothing otherwise, and nothing is typed into
+    /// a terminal its agent left (a shell). On a terminal the host runs (`hosted`, the link's list), by the host's record
+    /// of what it started (`HostedAgents.runs`: the session's program, started as an agent), never a process's name;
+    /// elsewhere (the Mac) by the process table (`ProcessTable.info`). For tests.
+    public var leadRuns: (LeadAgent, [HostSession]) -> Bool = { agent, hosted in
+        HostedAgents.runs(agent, hosted: hosted) ?? (ProcessTable.info(pid: agent.pid).map { $0.tty == agent.tty && $0.agent != nil } == true)
+    }
+    /// What an agent is doing, from its hooks' state under `root` and its transcript under the node's home.
+    let observer: LeadObserver
+    /// Roots whose held messages are being sent, one after another, roots with a message's post under way,
+    /// and roots with held messages whose text is still being built on `reads`.
+    var sendingHeld: Set<String> = []
+    var posting: Set<String> = []
+    var buildingHeld: [String: Int] = [:]
+    /// Each root's tries since its held messages last went, and the roots with a try scheduled (`deliverHeld`).
+    var heldTries: [String: Int] = [:]
+    var heldRetrying: Set<String> = []
+    /// How long `deliverHeld` waits before each try again when a post found no lead (a vault lookup past its timeout on
+    /// a loaded machine, a board being rewritten): the project's notice is raised only after the last. On `queue`; a
+    /// test's are shorter.
+    var heldRetryDelays: [TimeInterval] = [0.5, 1, 2, 4]
+    /// The ids of the held messages taken back from `engine.json` at the start and not posted yet: only those may have
+    /// gone already (posted before the server stopped), found in the lead's inbox records (`post`).
+    var restoredHeld: Set<String> = []
+    /// Each lead's wake-ups (`LeadWake`), by terminal and agent, with the one each root's lead has now, and the ones with
+    /// a look again scheduled.
+    var wakes: [String: LeadWake] = [:]
+    var wakeKeys: [String: String] = [:]
+    var wakeLater: Set<String> = []
+    /// Terminals being typed into, and when something was last typed into each (its hooks need a moment to say it's
+    /// working again; until then another would type a second prompt).
+    var flushing: Set<String> = []
+    /// When each terminal was last typed into, on the steady clock (`Platform.Clock.steadyDate`): a guard, never shown.
+    var typedAt: [String: Date] = [:]
+    /// The user's tells whose reply waits for how their delivery went (`Tell.swift`), by root; and how long a reply waits
+    /// at most (a test's shorter).
+    var tellWaits: [String: [TellWait]] = [:]
+    var tellBound: TimeInterval = 15
+    /// The goal of each root's start that the first look refused, for the start that follows (`LeadStart.swift`). In memory:
+    /// a server restart forgets it.
+    var owedGoals: [String: String] = [:]
+    /// Each root's last first look a start met (`FirstLookOwed`), until its lead starts: a page's start is told it in the
+    /// page's words (`pageWords`).
+    var firstLooksOwed: [String: FirstLookOwed] = [:]
+    /// The user's steered messages this node posted, by id, watched until taken (`watchSteered`).
+    var steerWatched: [String: Steered] = [:]
+    /// Each steer inbox read (its terminal), on the thread that reads (for tests): every one is on `reads`.
+    public var inboxRead: (String) -> Void = { _ in }
+    /// Each step of typing into a session (for tests). On `queue`.
+    public var wakeStep: (WakeStep) -> Void = { _ in }
+    /// What's typed into each session, as the writes sent (for tests). On `queue`.
+    public var typing: (UUID, [HostInput.Write]) -> Void = { _, _ in }
+    /// Sends what's typed as one unit and tells whether the host took all of it, on `queue` (for tests: nil, the link's
+    /// `type`).
+    var typeUnit: ((_ writes: [HostInput.Write], _ id: UUID, _ confirmed: @escaping (Bool) -> Void) -> Void)?
+    /// The engine's refresh every 3 s on its clock (`refresh`, E7).
+    private var refreshTimer: Subscription?
+
+    /// The all-done mark (`AllDoneLook.swift`): its state its own, on `queue`.
+    let allDone: AllDoneWatch
+
+    /// The prompt-audit reminder (`PromptAuditWatch.swift`): its state its own, on `queue`.
+    let promptAudit: PromptAuditWatch
+
+    // Cards, answers and holds (E6), on `queue`.
+    /// Every card the user answers: the lead's questions and approvals, held config, base moves.
+    public let cards = CardStore()
+    /// The open cards kept across a server restart or a switch (`CardKeep`), and the watch that writes each change.
+    let cardKeep = CardKeep()
+    var cardKeepWatch: Subscription?
+    /// Each lead's base, watched (`BaseMoveStore`): a move nobody accounts for becomes a card.
+    public private(set) lazy var baseMoves: BaseMoveStore = makeBaseMoves()
+    /// The `.user` messages posted to a lead's inbox, by id, with the terminal and what was posted: retired in the vault
+    /// (`retireUserSeals`) once its delivered record shows them, renewed while that same line waits (`retireTaken`).
+    var postedUser: [String: PostedUser] = [:]
+    var retiring = false
+    /// How many more looks ask the host's vault for the `.user` seals made before this server started (`restorePosted`):
+    /// 0 once it answered, or once it failed this many times (a host before `postedUserSeals`).
+    var restorePostedTries = 10
+    /// The seals `restorePosted` found for no session the host lists: retired by name at the next look (`retireUnplaced`).
+    var unplacedUser: Set<String> = []
+    /// Of `postedUser`, the ids a lead start's handover withdrew (`LeadHandover.takeWaiting`): retired by name at the
+    /// next look, whatever the inbox shows then.
+    var withdrawnUser: Set<String> = []
+    /// The user's answers and tells followed to their lead, by action (`UserDeliveries.swift`), and each root's marks.
+    var userDeliveries: [String: UserDelivery] = [:]
+    /// The lead's answers to the user by root, oldest first (`reply.post`, `LeadTalk.swift`), and the tells the lead had read
+    /// that a server before this one kept (`cards.json`'s `talk`): both on the lead's value, both kept across a restart.
+    var leadReplies: [String: [LeadReply]] = [:]
+    var keptTold: [String: [KeptTell]] = [:]
+    public let deliveryMarks = Changes<NodeWire.Value>()
+    /// Of `postedUser`, how many looks each id was out of a readable inbox and out of the delivered record
+    /// (`retireTaken`): retired once that's `PostedUser.goneLooks` looks, so one read between a rewriter's truncate and
+    /// write retires nothing.
+    var goneUser: [String: Int] = [:]
+    /// The user's messages being recorded in the vault before they're delivered (`tellAsUser`), by root: what's sent to
+    /// that lead meanwhile waits behind them.
+    var recordingUser: [String: Int] = [:]
+    /// A look at what the vault holds (`lookAtConfig`) is under way.
+    var lookingAtConfig = false
+
+    // The refresh, the witness and the room watch (E7), on `queue`.
+    /// The time the refresh runs the questions' timers at (now; a test's later).
+    var timersNow: () -> Double = { Date().timeIntervalSince1970 }
+    /// Each lead's board as the last refresh read it, by root.
+    public internal(set) var boards: [String: LeadBoard] = [:]
+    /// A refresh's reads are under way, and another was asked meanwhile (it runs once they're in).
+    var refreshing = false
+    var refreshAgain = false
+    /// What the last refresh's notices say for `status`, by root, while they stand: a base move that refused a merge of
+    /// the running lead's waits on the user (`AlertRules.baseMoved`).
+    public internal(set) var notices: [String: [String]] = [:]
+    /// The roots whose card was accepted before the card it left the home folder's things to (`ConfigHoldStore`'s
+    /// `homeWaits`): what still waited, and whether the home's accept since told its lead to go ahead. Their workflow.md
+    /// guard rails and review floor wait for the root's card's next accept (`secondAcceptNotices` says so). On `queue`.
+    var secondAccepts: [String: (waits: [String], told: Bool)] = [:]
+    /// How many messages wait in the inbox of each project's lead that a host restart ended (its reopen record's terminal
+    /// and agent), counted off the queue (`countFormerLeadWaits`): `status`'s restart notice says them and the
+    /// `--resume` that takes them. On `queue`.
+    var formerLeadWaits: [String: Int] = [:]
+    /// The standing notices' keys, so each is logged once while it stands.
+    var noticed: Set<String> = []
+    /// How long the machine has slept since this engine started, noted at each witness look (`MacSleepLog`).
+    var macSleep = MacSleepLog()
+    var missingJobs = LeadWitness.MissingJobs()
+    /// Witness events already told, by root and key, so each is told once.
+    var told: Set<String> = []
+    /// When the witness first saw each verifier that auto_advance audits again end without a verdict (by root and
+    /// session; see `LeadWitness.leftToAdvance`), and each worker it released.
+    var advanceSeen: [String: Date] = [:]
+    /// The sessions the witness last told the vault were at work (`LeadVault.noteWorking`), by root, and when.
+    var workingTold: [String: (sessions: Set<String>, at: Date)] = [:]
+    /// How often the same working sessions are told the vault again (the app's `LeadController.workingEvery`).
+    static let workingEvery: TimeInterval = 30
+    /// The leads' push requests (`PushAsks.swift`): its state its own, on `queue`.
+    let push: PushWatch
+    /// Where those are told, one after another: a later look's never overtakes an earlier one's (`work` is concurrent).
+    let workingNotes = DispatchQueue(label: "vibenode.lead-engine.working", qos: .utility)
+    /// Names each computation of the witness's as it starts, on the thread that runs it (`WitnessWork`), and "applied"
+    /// on the engine's queue once a look is applied (`witnessed`); tests watch or slow them. Set on `queue`.
+    var witnessStep: ((String) -> Void)?
+    /// How many of the witness's looks were applied for each root since this engine started (`status` gives each lead's
+    /// as `looks`: what a test waits on to know looks went by). On `queue`.
+    public internal(set) var witnessLooks: [String: Int] = [:]
+    /// Each root's workers its witness's last look saw idle between turns with nothing waiting (lowercased session ids):
+    /// what `status` says a switch would park (`SwitchPark`). On `queue`.
+    var idleWorkers: [String: Set<String>] = [:]
+    /// The replaced lead sessions asked to end (`endReplacedLeads`), until they are no longer live. On `queue`.
+    var endingReplaced: Set<UUID> = []
+    /// A test's hold on `endReplacedLeads` (a replaced lead looked at before it ends). On `queue`.
+    var replacedEndsHeld = false
+    /// The account's usage as the last refresh read it (`NodeUsage`): `status`'s `usage`. On `queue`.
+    public internal(set) var usage: NodeUsage.Reading?
+    /// Each lead's review rows waiting on a limit (`UsageWaits`), by root: the boards show them (`LiveBoards`).
+    public let usageWaits = Changes<[String: ReviewUsageWait]>()
+    /// The clock the account's usage is read by (a limit holds until its reset by it). Faked in tests.
+    var usageNow: () -> Date = { Date() }
+    /// The AI summaries (`TeamSummaryWatch`): their writer when `Options.summarize` gives a model, each team's lines by
+    /// root (task id to line: the boards show them), and the summary key of each task at work, by root. On `queue`.
+    var summarizer: Summarizer?
+    public let teamSummaries = Changes<[String: String]>()
+    var summaryKeys: [String: [String: String]] = [:]
+    /// What waits on the user (`UserWaitsWatch`): the cards each root's lead was last told of, and those it was told
+    /// were late; and the threshold the last refresh read (`wait_alert_minutes`). On `queue`.
+    var waitsTold: [String: Set<String>] = [:]
+    var waitsLateTold: [String: Set<String>] = [:]
+    public internal(set) var waitAlertMinutes = UserWaits.defaultMinutes
+    /// The all-done summaries' model (`Options.summarizeBatch`; a test's fake). On `queue`.
+    var batchModel: Summarizer.Generate?
+    /// Brief me (`Requests.brief`): the briefing's model (`Options.summarizeBrief`; a test's fake), when each scope
+    /// (a project's root, "" for every project) was last briefed, its last briefing kept, and the clock. On `queue`.
+    var briefModel: Summarizer.Generate?
+    var briefed: [String: Double] = [:]
+    var briefs: [String: (text: BriefingText, asks: Int, at: Double)] = [:]
+    var briefNow: () -> Date = { Date() }
+    /// The summaries may be asked for now (a model given, Settings' AI summaries on, Haiku not held back), as the last
+    /// refresh found; each lead's latest decisions (newest first) by root, and the boards' copy of them with their lines;
+    /// the long messages' keys asked for, by "session|entry", and their lines.
+    var summariesAllowed = false
+    var recentDecisions: [String: [LeadDecision]] = [:]
+    public let boardDecisions = Changes<[BoardDecision]>()
+    var messageKeys: [String: String] = [:]
+    public let messageSummaries = Changes<String>()
+    /// What the lead's chat shows beside its transcript, by the lead's chat session id (`NodeIds.session`): its board's
+    /// all-done cards (`ChatValue`'s `allDone` items), oldest first (`AllDoneLook.publishChatCards`). `ChatStore` places them.
+    public let chatExtras = Changes<[NodeWire.Value]>()
+    /// Where the summaries' transcripts are looked at, and where their model runs: one at a time.
+    let summaryReads = DispatchQueue(label: "vibenode.lead-engine.summary-reads", qos: .utility)
+    let summaryRuns = DispatchQueue(label: "vibenode.lead-engine.summaries", qos: .utility)
+    /// Each project's free disk space, watched (`LeadWitness.Disk`), by root: on `reads` only.
+    let disks = DiskWatches()
+    /// The bytes free on the volume holding a path, as the disk watch reads them (`DiskSpace.free`). Faked in tests.
+    var freeSpace: (String) -> Int64? = DiskSpace.free(at:)
+    /// Makes a project's lead tool server look again (`LeadAdvance.nudge`): an ended verifier auto_advance audits
+    /// again, a worker it releases. Faked in tests.
+    var nudgeAdvance: (String) -> Void = { LeadAdvance.nudge(root: $0) }
+    /// Ended team sessions of finished tasks the host has been asked to drop.
+    var forgetting: Set<UUID> = []
+    /// Ends the sessions of finished tasks (`RoleSweep`), when `Options.sweepsRoles`.
+    var roleSweep: RoleSweep?
+    /// A look of `roleSweep` under way, and when the last began.
+    var sweeping = false
+    var sweptAt = Date.distantPast
+    /// What the roster said each verifier submitted, by session: its end is expected (see `LeadWitness.Seen`).
+    var submitted: [String: Double] = [:]
+    /// What the roster said of each worker's and verifier's tools: when it was bound, and when they connected (see
+    /// `LeadWitness.Seen.boundAt`).
+    var toolTimes: [String: (bound: Double, tools: Double?)] = [:]
+    /// Sessions that never got their tools, asked to end, and when last (asked again a minute on while they run).
+    var endingNoTools: [String: Date] = [:]
+    /// The room watch (`RoomWatch.swift`): its state its own, on `queue`; its 60 s client (`watchRoom`), none until
+    /// it's started.
+    let room: RoomWatch
+    var roomTimer: Subscription?
+    /// The working policy's watch (`SettingsWatch.swift`): each running lead told it once when it changes. None until
+    /// `watchRoom`, so a test's engine tells nothing it didn't ask for.
+    var policyWatch: LeadWitness.PolicyWatch?
+    /// The health digest (`NodeHealth`): each refresh's time told to it. None in a test's engine unless given.
+    public var health: NodeHealth?
+    /// The Run-card shell tidier (`ShellTidying.swift`): its state its own, on `queue`.
+    let shellTidy: ShellTidyWatch
+    /// The feature plugins' registry (which are on, as the vault keeps it); their runtime is `pluginRuntime`.
+    public let plugins: PluginRegistry
+    /// The feature plugins' runtime (`Plugins/PluginRuntime.swift`): their state and logic its own, on `queue`.
+    let pluginRuntime: PluginRuntime
+    /// The developer tools notice (`ToolchainLook.swift`): its state its own, on `queue`.
+    let toolchain: ToolchainWatch
+    /// Boost (`SettingsWatch.swift`): its state its own, on `queue`.
+    let boost: BoostWatch
+    /// Keeping the machine awake while a team works (`Options.keepAwake`): nil on a scratch node.
+    public var keepAwake: NodeKeepAwake? { options.keepAwake }
+
+    /// The lead's rotation and idle handover's bookkeeping (`RotationState`, `IdleHandover.swift`), on `queue`.
+    let rotation = RotationState()
+
+    // Restarts (E8), on `queue`.
+    /// The start time of the last host that welcomed the engine, as `engine.json` keeps it (seconds since 1970).
+    var lastHostStart: Double?
+    /// The roots with a lead that ran under that host (a host restart ended them).
+    var knownLeads: Set<String> = []
+    /// The build each lead session this node started was started on (`engine.json`'s `leadBuilds`, `BuildRotation.swift`).
+    var leadBuilds: [UUID: String] = [:]
+    /// The lead sessions the node couldn't restart on its build, which keep the to-do: that build (`engine.json`'s `leadsKeptToDo`).
+    var leadsKeptToDo: [UUID: String] = [:]
+    /// The projects (canonical roots) whose lead and team the user is ending now (`lead.end`): their claims stay until
+    /// all of those sessions have ended (`holdClaims`, `leadEnded`).
+    var endingLeads: Set<String> = []
+    /// The last host restart the engine saw (its roots whose team it ended, each until a lead starts there again).
+    public internal(set) var hostRestart: EngineState.Restart?
+    /// What reopens each project's lead after a host restart, by root (`EngineState.Reopen`, `RestartResume.swift`).
+    public internal(set) var reopen: [String: EngineState.Reopen] = [:]
+    /// The node's own reopens of the leads a host restart ended, and the looks for their transcripts (`RestartResume.swift`).
+    let reopens = LeadReopens()
+    /// The user's own sessions, live and lately ended (`SessionReopen.swift`): its state its own, on `queue`.
+    let openSessionsWatch: OpenSessionsWatch
+    /// Whether this engine took a welcome yet: its first is the server's start, where the running leads are bound again
+    /// and told which questions the user no longer sees.
+    var welcomedOnce = false
+    /// Lead sessions whose role was asked to be bound again (`keepRunningLeads`), once each; and a binding that failed
+    /// (tried again at the next refresh).
+    var adopting: Set<UUID> = []
+    var keepingRunning = false
+    var rebindAgain = false
+    /// The running leads the vault gives no role, by root, while each runs: `status` says so.
+    public internal(set) var roleless: [String: Roleless] = [:]
+    /// Claude Code's popups on team sessions (`ClaudePopups.swift`): its state its own, on `queue`.
+    let popups: PopupWatch
+
+    /// `root`: the node's root (its policy, limits, sessions' temporary folders; a scratch node's lead gets it as
+    /// `VIBESWITCHER_HOME`). `nodeRoot`: the build's folder. `link`: the host. `clock`: the engine's clock.
+    /// `sessions`: the node's session list (the replaced lead's transcript), when there is one.
+    public init(root: URL, nodeRoot: URL?, link: HostLink, clock: NodeClock?, sessions: NodeSessions? = nil, options: Options = Options(),
+                note: @escaping (String) -> Void = { _ in }) {
+        self.root = root
+        self.nodeRoot = nodeRoot
+        self.link = link
+        self.clock = clock
+        self.sessions = sessions
+        self.options = options
+        self.note = note
+        runningBuild = options.runningBuild ?? nodeRoot.flatMap { folder in
+            if case .success(let info) = BuildInfo.read(buildFolder: folder.path) { return info.commit } else { return nil }
+        }
+        let accountHome = options.accountHome ?? VibePaths.accountHome
+        claims = options.claims ?? ((options.beside ?? .live).enabled
+            ? LeadClaims(folder: NodeFolders.isUsersRoot(root, accountHome: accountHome) ? LeadClaims.standardFolder(accountHome: accountHome)
+                         : root.appendingPathComponent("lead-claims", isDirectory: true))
+            : nil)
+        plugins = PluginRegistry(options.plugins ?? PluginRegistry.standard())
+        pluginRuntime = PluginRuntime(registry: plugins, cards: cards, link: link, queue: link.queue, root: root, clock: clock,
+                                      bind: options.pluginBind, owners: options.pluginOwners, note: note)
+        queue = link.queue
+        toolchain = ToolchainWatch(queue: link.queue, file: root.appendingPathComponent("toolchain.json"), home: options.home ?? VibePaths.home, note: note)
+        openSessionsWatch = OpenSessionsWatch(queue: link.queue)
+        shellTidy = ShellTidyWatch(queue: link.queue, link: link, root: root, clock: clock, note: note)
+        popups = PopupWatch(queue: link.queue, link: link, note: note)
+        push = PushWatch(queue: link.queue, work: work, link: link, note: note)
+        promptAudit = PromptAuditWatch(queue: link.queue, root: root, home: options.home ?? VibePaths.home, clock: clock, note: note)
+        reads = BoardReads(handTo: link.queue)
+        allDone = AllDoneWatch(queue: link.queue, reads: reads, runs: summaryRuns, note: note)
+        room = RoomWatch(queue: link.queue, reads: reads, link: link, root: root)
+        boost = BoostWatch(queue: link.queue, reads: reads, files: NodeSettings.Files(root: root), home: options.home ?? VibePaths.home, note: note)
+        preflight = NodePreflight(claudeLink: options.claudeLink ?? NodePreflight.claudeLink(root: root), git: options.git)
+        let states = root.appendingPathComponent("state", isDirectory: true)
+        observer = LeadObserver(home: options.home ?? VibePaths.home, stateFile: { states.appendingPathComponent("\($0).json") })
+        toolchain.leads = self
+        promptAudit.leads = self
+        push.leads = self
+        popups.leads = self
+        pluginRuntime.host = self
+        room.leads = self
+        restoreState()
+        cards.restoring = CardKeep.exists(root: root)
+        leads.heldChanged = { [weak self] in self?.saveState() }
+        watch = link.changes.subscribe(on: link.queue) { [weak self] _ in self?.sessionsChanged() }
+        if options.sweepsRoles { roleSweep = makeRoleSweep() }
+        refreshTimer = clock?.every(3) { [weak self] in self?.refresh() }
+        // Run-card shells (`ShellTidying.swift`): what is typed into told by the link (on its queue, this one), the due
+        // ones ended every 30 s.
+        link.onTyped = { [weak self] id in self?.shellTyped(id) }
+        // A page's keys (typing from the page) wait for a Run-card shell's record, written off this queue.
+        link.beforePageTyping = { [weak self] id, then in
+            guard let self else { return then() }
+            self.shellTidy.typedThen(id, then)
+        }
+        // Each screen the session scan reads: a popup on a team session declined, a dialog nothing reads noted.
+        sessions?.sawScreen = { [weak self] session, text in self?.lookAt(screen: text, of: session) }
+        batchModel = options.summarizeBatch
+        briefModel = options.summarizeBrief
+        if let generate = options.summarize {
+            let (runs, queue) = (summaryRuns, link.queue)
+            let summarizer = Summarizer(generate: generate, run: { runs.async(execute: $0) }, deliver: { queue.async(execute: $0) })
+            summarizer.changed = { [weak self] in self?.publishSummaries() }
+            self.summarizer = summarizer
+        }
+    }
+
+    /// The vault the cards are built from and the user's answers recorded in: the link's, or a test's.
+    var auditModelProbe: @Sendable (String) -> LeadModelLaunches.Access = { _ in .inconclusive }
+    var cardVault: LeadVault { options.vault ?? link.vault }
+
+    /// The hooks' state file of `tty` under this root.
+    func stateFile(_ tty: String) -> URL { observer.stateFile(tty) }
+
+    /// The lead's tool server (S9: from the node's build folder).
+    var toolServer: String? { nodeRoot.map { $0.appendingPathComponent("bin/vibeswitcher-mcp").path } }
+
+    /// Whether `root` is a scratch node's (not the account's own `~/.vibeswitcher`): its lead gets `VIBESWITCHER_HOME`.
+    var isScratch: Bool { !NodeFolders.isUsersRoot(root, accountHome: options.accountHome ?? VibePaths.accountHome) }
+
+    /// The root its sessions are given as `VIBESWITCHER_HOME` (`NodeFolders.sessionRoot`): a scratch node's, and the
+    /// user's node's on the Mac (beside the app's folder); nil for Linux's user's node.
+    var sessionRoot: String? { NodeFolders.sessionRoot(root, accountHome: options.accountHome ?? VibePaths.accountHome) }
+
+    /// The node's home: its agents' transcripts.
+    var home: String { options.home ?? VibePaths.home }
+
+    /// Where the lead's session gets its TMPDIR (`SessionTemp.root` for this root): the shared temporary folder's
+    /// `vibeswitcher-<uid>` for the user's own root, `<root>/tmp` for a scratch one (as `HostLink`'s sweep reads them).
+    var temporaryRoot: URL {
+        isScratch ? root.appendingPathComponent("tmp", isDirectory: true)
+            : URL(fileURLWithPath: "\(Platform.Files.sharedTemporaryRoot)/vibeswitcher-\(getuid())", isDirectory: true)
+    }
+
+}

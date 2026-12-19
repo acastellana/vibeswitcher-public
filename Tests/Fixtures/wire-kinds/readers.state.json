@@ -1,0 +1,1 @@
+{"ok":true,"re":"r1","result":{"closed":[{"id":"nPhoneCNTRL2","line":"sudo -k /usr/local/libexec/vibeswitcher-trust --unblock nPhoneCNTRL2 --from 7","name":"phone.tail1234.ts.net","system":"ios"}],"readers":[{"id":"nMacCNTRL11","name":"studio-mac.tail1234.ts.net","system":"macos"}],"state":"on"},"v":1}

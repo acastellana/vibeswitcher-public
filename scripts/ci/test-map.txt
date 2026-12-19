@@ -1,0 +1,182 @@
+# scripts/ci/test-map.txt: what a selected CI run (`v2 linux selected`, `v2 macos selected`, on a push to any branch but
+# v2) runs for a change, by the paths the push changes. Read by scripts/ci/select-tests.sh; checked by CITestMapLintTests
+# (VibeCoreTests), which fails on a Sources or Tests folder with no line, on a line that selects less than the package's
+# dependencies, the products the tests run and the paths they read say it must, and on shared test support that
+# isn't `everything`. A full run (`v2 linux`, `v2 macos`: a push to v2, a run by hand, an install) reads none of this.
+#
+# A line: PATH, two or more spaces, then what it selects, one or more of:
+#   everything        the whole suite, as the full runs have it
+#   lints             nothing beyond what every selected run has anyway: every lint suite (…LintTests, in the core
+#                     job) and the web tests scripts/test.sh runs after the Swift tests in each job it runs
+#   TARGET            a test target, all of it (VibeHostTests)
+#   TARGET.SUITE      one suite of a target (VibeNodeTests.PageCheckTests)
+# PATH: a file, or a folder ending in /, from the repository's root; a PATH on several lines selects all they say. For
+# each changed file (a renamed one counts at its old path and its new one, a deleted one at its path) the longest PATH
+# that holds it decides; a changed file no PATH holds selects everything. What the changed files select is run
+# together. Fail open: when unsure, `everything`.
+
+# The build, its toolchain, the runner's scripts, the workflows, the keeper's package, this map: every run.
+Package.swift  everything
+Package.resolved  everything
+.swift-version  everything
+.gitattributes  everything
+.gitignore  everything
+.github/  everything
+scripts/  everything
+Resources/  everything
+Keeper/  everything
+# The join's selection base: it decides only what later selected runs diff against, read from a commit's parent.
+scripts/ci/selection-base.txt  lints
+
+# Words. The lints read them (DocLinksLintTests, SecurityDocumentLintTests, ArchitectureDocLintTests, …).
+docs/  lints
+AGENTS.md  lints
+CLAUDE.md  lints
+README.md  lints
+REVIEW.md  lints
+LICENSE  lints
+
+# The node's page (page checks serve WebApp/ as it is) and the phone's.
+WebApp/  VibeNodeTests.PageCheckTests VibeNodeTests.ActingPageCheckTests VibeNodeTests.RealPageCheckTests VibeNodeTests.PasskeyPageCheckTests VibeNodeTests.WebAssetsTests VibeNodeTests.WireVectorsTests VibeNodeTests.NodeAcceptanceTests VibeNodeTests.SettingsInPageTests VibeNodeTests.ServeAssetsTests
+Web/  lints
+
+# The package's sources. Nearly every test target runs the host, the hook, the tool server and the server it builds
+# (`.build/debug/vibeswitcher-…`), so a change to what they're built from runs nearly everything.
+Sources/CVibePlatform/  everything
+Sources/VibePlatform/  everything
+Sources/VibeCore/  everything
+Sources/VibeHost/  everything
+Sources/vibeswitcher-host/  everything
+Sources/vibeswitcher-hook/  everything
+Sources/vibeswitcher-mcp/  everything
+Sources/VibeNode/  VibeNodeTests VibeCoreTests VibeHostTests VibePlatformTests
+# The errands and their keep: what Sources/VibeNode/ selects, ErrandCrashTests among it (in a selected run its smoke,
+# aShortWalk; its exhaustive walk only with VS_ERRAND_CRASH_WALK=1: the v2 nightly, server-check.sh --errand-walk).
+Sources/VibeNode/Errands/  VibeNodeTests VibeCoreTests VibeHostTests VibePlatformTests VibeNodeTests.ErrandCrashTests
+Sources/vibeswitcher-server/  VibeNodeTests VibeCoreTests VibeHostTests VibePlatformTests
+Sources/vibeswitcher-cli/  VibeNodeTests VibeCoreTests VibePlatformTests
+# The Mac window app: its logic is in Sources/VibeNode/Window, tested by the node's tests; the app's own files are lint-checked.
+Sources/vibe-node-window/  VibeNodeTests VibeCoreTests
+Sources/vibeswitcher-endpoint/  VibeNodeTests VibeCoreTests VibePlatformTests
+Sources/vibeswitcher-trust/  VibeNodeTests VibeCoreTests VibePlatformTests
+# The app: its tests, and the products' names are common words its folder's strings share ("VibeSwitcher"), which
+# CITestMapLintTests can't tell from a run of it.
+Sources/VibeSwitcher/  everything
+
+# The tests. A target's own files: that target. Shared test support: everything.
+Tests/Fixtures/  everything
+Tests/Tools/  everything
+Tests/Web/  lints
+Tests/SecurityAudit/  lints
+Tests/VibePlatformTests/  VibePlatformTests
+Tests/VibeCoreTests/  VibeCoreTests
+Tests/VibeNodeTests/  VibeNodeTests
+Tests/VibeHostTests/  VibeHostTests
+Tests/VibeSwitcherTests/  VibeSwitcherTests
+
+# Shared test support inside a target's folder: a load-time hook (`@_section("__DATA,__mod_init_func")`, `.init_array`)
+# runs in every test process of a run whatever its filter, and the home tripwire and the preference ledger are
+# scripts/test.sh's own checks.
+Tests/VibeCoreTests/BranchCodeTests.swift  everything
+Tests/VibeCoreTests/HomeTripwire.swift  everything
+Tests/VibeCoreTests/PipeWatch.swift  everything
+Tests/VibeCoreTests/PreferenceLedger.swift  everything
+Tests/VibeCoreTests/TestSupport.swift  everything
+Tests/VibeCoreTests/ZombieWatch.swift  everything
+Tests/VibeHostTests/AppConnectorHelper.swift  everything
+Tests/VibeHostTests/HostHardeningTests.swift  everything
+Tests/VibeHostTests/HostPathDeviceTests.swift  everything
+Tests/VibeHostTests/MacCheckedLastTests.swift  everything
+Tests/VibeHostTests/PathSquatterHelper.swift  everything
+Tests/VibeHostTests/PeerPerMessageTests.swift  everything
+Tests/VibeHostTests/ProjectAllowListTests.swift  everything
+Tests/VibeHostTests/ServerChildHelper.swift  everything
+Tests/VibeHostTests/TestSupport.swift  everything
+Tests/VibeNodeTests/TestSupport.swift  everything
+Tests/VibeNodeTests/TrustedGitBoxTests.swift  everything
+Tests/VibePlatformTests/ProcessSelfTests.swift  everything
+Tests/VibePlatformTests/SandboxShimTests.swift  everything
+Tests/VibePlatformTests/SealedCopyTests.swift  everything
+Tests/VibePlatformTests/SocketDescriptorsTests.swift  everything
+Tests/VibePlatformTests/SocketsTests.swift  everything
+Tests/VibePlatformTests/SpawnTests.swift  everything
+Tests/VibePlatformTests/TerminalsTests.swift  everything
+Tests/VibePlatformTests/TestSupport.swift  everything
+Tests/VibeSwitcherTests/TestSupport.swift  everything
+
+# The suites that read these paths (a file they open, a name their checks hold), found by CITestMapLintTests: the lines
+# above select them too. A path on several lines selects all of them.
+AGENTS.md  VibeCoreTests.CodexRealRunTests VibeCoreTests.LeadGuardRailsTests VibeCoreTests.LeadReviewFloorTests
+AGENTS.md  VibeCoreTests.MergeBatchTests VibeCoreTests.ProjectMapTests VibeCoreTests.PromptSizeTests
+AGENTS.md  VibeCoreTests.RefusedGitMonotonicTests VibeHostTests
+CLAUDE.md  VibeCoreTests.ClaudeStoresTests VibeCoreTests.LeadDecisionTimerTests VibeCoreTests.LeadMergePolicyTests
+CLAUDE.md  VibeCoreTests.MergeBatchTests VibeCoreTests.ProjectMapTests VibeCoreTests.PromptSizeTests VibeHostTests
+LICENSE  VibeCoreTests.ConfigSealTests
+README.md  VibeCoreTests.ClaudeStoresTests VibeCoreTests.ComposerHelpersTests VibeCoreTests.LeadMergePolicyTests
+README.md  VibeCoreTests.LeadReviewFloorTests VibeCoreTests.LeadRiskMergeTests VibeCoreTests.LeadRiskTests
+README.md  VibeCoreTests.LeadWorkflowTests VibeCoreTests.ProjectCreationTests VibeCoreTests.ProjectMapTests
+README.md  VibeCoreTests.RedactionLeakTests VibeCoreTests.RedactionSpeedTests VibeCoreTests.RunnableCommandTests
+README.md  VibeNodeTests VibeNodeTests.BaseMoveStoreTests VibeNodeTests.LeadInitTests VibeNodeTests.NewProjectTests
+README.md  VibeNodeTests.NodeToolchainTests VibeNodeTests.ProjectNewRecheckOpenTests
+README.md  VibeNodeTests.ProjectNewRecheckTests VibeNodeTests.ProjectNewReviewTests VibeNodeTests.ProjectNewTests
+README.md  VibeNodeTests.ToolchainLookTests VibeNodeTests.WebAssetsTests VibeSwitcherTests.BaseMovesTests
+REVIEW.md  VibeCoreTests.LeadReviewRulesTests VibeCoreTests.LeadReviewRulesToolsTests VibeCoreTests.LeadRiskMergeTests
+REVIEW.md  VibeCoreTests.LeadRiskTests VibeCoreTests.TaskFolderTests
+Tests/SecurityAudit/  VibeCoreTests.TestScriptRetryTests VibeCoreTests.TestScriptTripwireTests
+Tests/Web/  VibeCoreTests.LeadRuleChecksTests VibeCoreTests.MergeRerunFailureReportTests VibeCoreTests.PhoneMenuTests
+Tests/Web/  VibeCoreTests.PhoneWebTests VibeCoreTests.PreviewDeviceTests VibeCoreTests.PreviewShadowCookieTests
+Tests/Web/  VibeCoreTests.ProjectMapTests VibeCoreTests.RemoteGateTests VibeCoreTests.RemoteInputGateTests
+Tests/Web/  VibeCoreTests.TestScriptRetryTests
+Web/  VibeCoreTests.AppUpdateTests VibeCoreTests.BuildSourceStateTests VibeCoreTests.StatusAccessibilityTests
+Web/  VibeSwitcherTests VibeSwitcherTests.AppIconTests VibeSwitcherTests.GlossarySnapshots
+Web/  VibeSwitcherTests.GlossaryTests
+Web/  VibeCoreTests.ServeBackendTests VibeCoreTests.ServeSetupTests
+Web/  VibeNodeTests.OperatorTests VibeNodeTests.ServeExactTests VibeNodeTests.TailnetPeersTests
+WebApp/  VibeCoreTests.TestScriptRetryTests
+WebApp/  VibeNodeTests.V2ReadyManifestTests
+docs/  VibeCoreTests.ActivityLedgerTests VibeCoreTests.AppUpdateTests VibeCoreTests.BackgroundJobsTests
+docs/  VibeCoreTests.BackgroundWorkTests VibeCoreTests.BriefingTests VibeCoreTests.BuildSourceStateTests
+docs/  VibeCoreTests.ClaudeStoresTests VibeCoreTests.ComposerHelpersTests VibeCoreTests.ConfigSealFirstLookTests
+docs/  VibeCoreTests.DesktopOrderTests VibeCoreTests.DocLinksLintTests VibeCoreTests.ExcludeTests
+docs/  VibeCoreTests.HTTPParserTests VibeCoreTests.HookInstallerTests VibeCoreTests.HookReduceTests
+docs/  VibeCoreTests.ImpactMetricsScriptTests VibeCoreTests.LeadAdvanceTests VibeCoreTests.LeadArchiveTests
+docs/  VibeCoreTests.LeadAuditLedgerTests VibeCoreTests.LeadBoardCapTests VibeCoreTests.LeadDoneCheckTests
+docs/  VibeCoreTests.LeadFindingsToolTests VibeCoreTests.LeadGuardRailsTests VibeCoreTests.LeadHandoverTests
+docs/  VibeCoreTests.LeadLaunchOutsideReadsTests VibeCoreTests.LeadLaunchTests VibeCoreTests.LeadMemberWatchTests
+docs/  VibeCoreTests.LeadMergePolicyTests VibeCoreTests.LeadPeerWaitTests VibeCoreTests.LeadPipelineSleepTests
+docs/  VibeCoreTests.LeadPipelineTests VibeCoreTests.LeadPolicyTextsTests VibeCoreTests.LeadPushTests
+docs/  VibeCoreTests.LeadReceiptTeamTests VibeCoreTests.LeadRecordTextTests VibeCoreTests.LeadRecordsMergeTests
+docs/  VibeCoreTests.LeadRecordsTests VibeCoreTests.LeadRedactionTests VibeCoreTests.LeadRemoteTests
+docs/  VibeCoreTests.LeadRevertTests VibeCoreTests.LeadReviewFloorTests VibeCoreTests.LeadRiskMergeTests
+docs/  VibeCoreTests.LeadRiskTests VibeCoreTests.LeadRuleChecksTests VibeCoreTests.LeadScorecardTests
+docs/  VibeCoreTests.LeadSplitAdvanceTests VibeCoreTests.LeadSplitTests VibeCoreTests.LeadTakePartTests
+docs/  VibeCoreTests.LeadToolsetTests VibeCoreTests.LeadVaultNoAnswerTests VibeCoreTests.LeadWallToolsTests
+docs/  VibeCoreTests.MemberCheckoutTests VibeCoreTests.MenuBarDotsTests VibeCoreTests.MergeBatchTests
+docs/  VibeCoreTests.MergeDryRunTests VibeCoreTests.NudgeTests VibeCoreTests.PauseStoreTests
+docs/  VibeCoreTests.PortMapMergeTests VibeCoreTests.PrivateFilesTests VibeCoreTests.ProductInventoryTests
+docs/  VibeCoreTests.ProjectBriefingTests VibeCoreTests.ProjectMapTests VibeCoreTests.ProjectRootTests
+docs/  VibeCoreTests.RecentProjectsTests VibeCoreTests.RecordsFirstTests VibeCoreTests.RedactionTests
+docs/  VibeCoreTests.RefusedGitCommandsTests VibeCoreTests.RefusedGitMonotonicTests
+docs/  VibeCoreTests.RefusedGitSpellingsTests VibeCoreTests.RefusedSecurityTests VibeCoreTests.RemoteAuthTests
+docs/  VibeCoreTests.ScreenOrderTests VibeCoreTests.SessionNamingTests VibeCoreTests.SessionTeamsTests
+docs/  VibeCoreTests.SetupStatsTests VibeCoreTests.ShellTests VibeCoreTests.SidebarAnimationTests
+docs/  VibeCoreTests.SidebarHotZoneTests VibeCoreTests.StaleBranchTests VibeCoreTests.StatusRulesTests
+docs/  VibeCoreTests.TabGroupTests VibeCoreTests.TabOrderMatchingTests VibeCoreTests.TaskFolderTests
+docs/  VibeCoreTests.TeamVerifierLaunchTests VibeCoreTests.ToolActivityTests VibeCoreTests.ViewingRingTests
+docs/  VibeCoreTests.WalletRequestFormatTests VibeCoreTests.WebPushTests VibeCoreTests.WorktreesTests
+docs/  VibeNodeTests.ActingPageCheckTests VibeNodeTests.BoardRecordsTests VibeNodeTests.BoardTests
+docs/  VibeNodeTests.NextStepTests VibeNodeTests.NodeFactsTests VibeNodeTests.NodeSettingsTests VibeNodeTests.NodeSystemTests VibeNodeTests.NodeValuesTests
+docs/  VibeNodeTests.StatsNodeTests VibeNodeTests.StatsTests VibeNodeTests.StatsTextTests
+docs/  VibeNodeTests.WireVectorsTests VibeNodeTests.WitnessTests VibeSwitcherTests.EndedFoldTests
+docs/  VibeSwitcherTests.EndedSnapshots VibeSwitcherTests.LeadMailFeedTests VibeSwitcherTests.MemberWatchReadTests
+docs/  VibeSwitcherTests.ProjectBriefingSnapshots VibeSwitcherTests.SettingsCatalogTests
+docs/  VibeSwitcherTests.SettingsNoteTests VibeSwitcherTests.SettingsStoredKeysTests VibeSwitcherTests.TeamChurnTests
+docs/  VibeSwitcherTests.TeamRowsTests VibeSwitcherTests.WalletDeliveryTests VibeSwitcherTests.WalletDeskTests
+docs/  VibeCoreTests.ServeBackendTests VibeCoreTests.ServeSetupTests
+docs/  VibeCoreTests.MigrationTests
+docs/  VibeCoreTests.LeadRecordsCutoverTests VibeCoreTests.LeadRecordsOutsideTests
+docs/  VibeNodeTests.RetireRunbookTests VibeNodeTests.ServeSetupTests
+docs/  VibeNodeTests.WebTailnetCommandTests
+docs/  VibeNodeTests.InstallTests VibeNodeTests.LinkedLibrariesStepsTests VibeNodeTests.LinuxMoveRunbookTests
+docs/  VibeNodeTests.UpdateWatchTests
+docs/  VibeCoreTests.M4HardeningTests

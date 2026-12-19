@@ -1,0 +1,10 @@
+#!/bin/bash
+# vs-errand ask|show|status|cancel …: asks the user something, or shows the user text this session made, on this node (the
+# errands design's slice 1). VibeSwitcher puts it on PATH in every session it starts (beside vs-ask). It runs the tool
+# server binary in its filing mode (`ErrandFiling` in VibeCore): the session host stamps the request for the session this
+# process runs in, and the node's server reads only what it stamped.
+here="$(cd "$(dirname "$0")" && pwd)"
+mcp="$here/../../MacOS/vibeswitcher-mcp"
+# A Linux node's install: <prefix>/<commit>/Resources/bin, beside the build's <prefix>/<commit>/bin.
+[[ -x $mcp ]] || mcp="$here/../../bin/vibeswitcher-mcp"
+exec "$mcp" --errand "$@"

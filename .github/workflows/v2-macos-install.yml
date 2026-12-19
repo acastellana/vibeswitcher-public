@@ -1,0 +1,67 @@
+name: v2 macos install
+# scripts/install-node-mac.sh's dry run, apart from `v2 macos`, started by hand (no push starts CI, 2026-12-05): the
+# installers read only `v2 linux` and `v2 macos` runs, and only a failed one refuses a build.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v2-macosinstall-${{ github.ref == 'refs/heads/v2' && github.run_id || github.ref }}
+  cancel-in-progress: true
+jobs:
+  install:
+    # scripts/install-node-mac.sh's dry run (scripts/ci/macos-install-dry-run.sh): HEAD from a scratch origin into a
+    # scratch prefix, a release build signed with the Hardened Runtime, the injected CI answer; no LaunchAgent.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          bash scripts/ci/check-versions.sh swift
+          sw_vers
+          command -v shlock jq
+      - name: Install dry run
+        run: bash scripts/ci/macos-install-dry-run.sh
+  launchd-start:
+    # The installed host's first real start under launchd (scripts/ci/macos-launchd-start.sh; the incident of
+    # 2026-12-01, whose refusal, "a checked node start holds registered ports its job never gives it", only a launchd
+    # start shows): HEAD with the Mac node switched on in a scratch commit, installed into a scratch prefix, its record
+    # written with the runner's sudo, its agent bootstrapped in the runner's own gui domain under a scratch label
+    # (dev.vibeswitcher.node.ci-…, never dev.vibeswitcher.node). Green when the host waits for the record's key, the
+    # step a person's Touch ID takes; red with the host's own "not started" line. The job is booted out either way.
+    # A job of its own: it builds a second time (the switch is a source line), and a refusal here leaves the dry
+    # run's answer standing.
+    # The incident's install also needed two things done by hand that no runner's install shows, since a hosted
+    # runner's Xcode isn't root's and the install here runs with --test-unchecked-toolchain: /Applications is
+    # root:admin 775, which the toolchain check refuses (exit 68), and Xcode refuses to run from /Library/Developer.
+    # The step prints the folders that check walks on this runner, as a note; it fails on neither.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select Xcode
+        # The Mac that builds main uses Xcode 27.2.
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          bash scripts/ci/check-versions.sh swift
+          sw_vers
+          command -v shlock jq
+      - name: Launchd start
+        run: bash scripts/ci/macos-launchd-start.sh
